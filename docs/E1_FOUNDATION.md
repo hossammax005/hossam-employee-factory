@@ -1,47 +1,44 @@
 # HOSSAM-X Employee Factory — E1 Foundation
 
-Status: E1 foundation and hardening implementation candidate. It must still be verified on the Android/Termux runtime before being treated as deployed.
+Status: E1 data foundation and mock-tested WhatsApp adapter integration candidate. Android/Termux runtime validation and live WhatsApp integration remain pending.
 
 ## Included
-- Isolated employee records and configuration snapshots.
-- New employees remain STOPPED; creation never starts a runtime.
+- Isolated employee records and immutable configuration snapshots.
+- New employees remain `STOPPED`; creation never starts a runtime.
 - Configuration validation, including the MVP AI concurrency ceiling of 2.
-- Create-only immutable version snapshots; existing version files cannot be overwritten.
-- Per-employee serialized configuration updates and optional optimistic expectedVersion checks.
-- Initial employee record and version are staged together and published by directory rename.
+- Create-only immutable version snapshots and per-employee serialized configuration updates.
+- Initial employee record and version staged together and published by directory rename.
 - Atomic replacement for mutable JSON records using unique temporary files, file sync, and rename.
-- Persisted lifecycle state and explicit start/stop.
-- Startup recovery marks RUNNING, STARTING, or STOPPING employees INTERRUPTED. Recovery never auto-starts an adapter.
-- No automatic version pruning; history is retained, including ten or more versions.
+- Explicit lifecycle start/stop and interrupted-startup recovery without auto-start.
+- Employee-specific WhatsApp adapter/session directory.
+- Process-local session ownership guard; no cross-process lock yet.
+- Separate connection state, bounded exponential reconnect, and no automatic re-pair after logout/authentication failure.
+- Direct text handling, process-local duplicate message suppression, per-customer in-process serialization, Groq timeout, and concurrency cap.
 
 ## Runtime storage
+
+```text
 runtime-data/employees/EMPLOYEE_ID/employee.json
 runtime-data/employees/EMPLOYEE_ID/versions/v000001.json
+runtime-data/whatsapp-sessions/EMPLOYEE_ID/
+```
 
-The runtime-data directory, credentials, sessions, logs, customer data, and secrets must never be committed.
+Runtime data, credentials, sessions, logs, customer data, and secrets must never be committed.
 
-## Usage
-Create E1 with: node scripts/create-e1.js
+## Safe startup
 
-Configuration update:
-service.saveConfiguration('E1', fullConfig, { expectedVersion: 1 });
-
-A stale expectedVersion throws VersionConflictError and creates no new version.
-Restore an old configuration with restoreConfiguration(employeeId, versionNumber, { expectedVersion }).
-Restore creates a new snapshot; it does not rewrite the old one.
-
-At application startup, construct EmployeeLifecycle with the repository and call:
-await lifecycle.recoverInterrupted();
-
-This records stale active lifecycle states as INTERRUPTED. It does not start WhatsApp or any adapter. Starting and stopping remain explicit operations.
+`npm start` creates or loads the internal E1 record and recovers interrupted lifecycle states. It does not start WhatsApp unless `HOSSAM_AUTO_START=true` is explicitly set. Do not run this candidate against the golden E1 session before the separate deployment approval and device-level validation.
 
 ## Tests
-Run:
-node --test test/e1.test.js
 
-The tests cover bootstrap, validation, isolation, restore, immutable writes, 20 concurrent saves, stale-version rejection, partial-create cleanup, history retention, explicit lifecycle, and interrupted recovery.
+```sh
+npm test
+npm run test:e1
+npm run test:whatsapp
+```
 
-These tests do not establish WhatsApp connectivity, AI provider behavior, customer-context persistence, message deduplication, reconnect reliability, or 24/7 operation.
+The mock-based tests cover bootstrap, validation, isolation, restore, immutable writes, concurrent configuration saves, lifecycle recovery, adapter states, session ownership, reconnect limits, message handling/deduplication, per-customer serialization, Groq fallback/concurrency, and startup gating. They do not establish live WhatsApp connectivity, persistence across process restarts, or 24/7 operation.
 
 ## Scope exclusions
-No WhatsApp adapter, credentials, API integration, customer data, Local API, dashboard, package.json changes, or index.js changes are included in this mission. The existing index.js remains untouched.
+
+No live credentials, WhatsApp session, customer data, Local API, dashboard, persistent customer memory, durable delivery ledger, or cross-process lock is included.

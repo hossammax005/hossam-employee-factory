@@ -1,18 +1,27 @@
-name: E1 Foundation Tests
+name: E1 Foundation and Adapter Tests
 on:
   pull_request:
-    branches: [main]
+    branches: [main, integration/e1-whatsapp-adapter]
   push:
-    branches: [mission-02/e1-data-integrity-hardening]
+    branches: [mission-02/e1-data-integrity-hardening, integration/e1-whatsapp-adapter, fix/e1-adapter-runtime-2026-12-02, verify/e1-adapter-runtime-2026-12-02]
 permissions:
   contents: read
 jobs:
-  e1-tests:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-      - name: Run E1 tests
-        run: node --test test/e1.test.js
+          node-version: 22
+      - name: Resolve runtime dependencies and generate lockfile
+        run: npm install --package-lock-only --no-audit --no-fund
+      - name: Install runtime dependencies from lockfile
+        run: npm ci --no-audit --no-fund
+      - name: Run mock-based test suite
+        run: npm test
+      - name: Upload generated package lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-runtime-package-lock
+          path: package-lock.json
