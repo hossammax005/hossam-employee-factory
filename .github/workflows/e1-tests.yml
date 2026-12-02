@@ -14,5 +14,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Resolve runtime dependencies and generate lockfile
+        run: npm install --package-lock-only --no-audit --no-fund
+      - name: Install runtime dependencies from lockfile
+        run: npm ci --no-audit --no-fund
       - name: Run mock-based test suite
         run: npm test
+      - name: Upload generated package lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-runtime-package-lock
+          path: package-lock.json
