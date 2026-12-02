@@ -5,14 +5,14 @@
   "description": "HOSSAM-X Employee Factory with isolated WhatsApp employee adapters",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js",
+    "start": "node --env-file-if-exists=.env index.js",
     "test": "node --test test/*.test.js",
     "test:e1": "node --test test/e1.test.js",
-    "test:whatsapp": "node --test test/whatsapp-adapter.test.js"
+    "test:whatsapp": "node --test test/whatsapp-adapter.test.js test/pairing-code.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "6.7.24",
     "axios": "1.7.9"
   },
-  "engines": { "node": ">=22" }
+  "engines": { "node": ">=22.9" }
 }

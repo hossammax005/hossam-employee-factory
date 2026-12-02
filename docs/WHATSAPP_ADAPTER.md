@@ -11,7 +11,7 @@ The lifecycle creates the adapter through `adapterFactory(employee)`. The adapte
 - One adapter in a Node process can own a given employee/session directory at a time.
 - Ownership is process-local. It does not coordinate separate OS processes or devices.
 - The adapter never deletes or recreates authentication directories.
-- Logout/401/403 does not trigger automatic pairing or automatic credential reset.
+- Logout/401/403 does not trigger automatic pairing or automatic credential reset. An operator may explicitly call `requestPairingCode(phoneNumber)` only for an unregistered session; the adapter never requests a code on its own.
 - `stop()` clears reconnect timers, detaches event listeners, closes the socket, and releases process-local ownership.
 
 ## Connection behavior
@@ -46,4 +46,4 @@ The unit tests use Node's built-in test runner with mocked Baileys sockets and m
 
 ## Known limitations
 
-This is an in-process E1 adapter foundation, not a production-ready multi-tenant service. It does not implement persistent customer conversation memory, a durable message ledger, `SEND_UNCERTAIN` reconciliation, cross-process session ownership, dashboards, a local API, deployment automation, or a 24/7 guarantee. Real pairing, Android background reliability, and recovery using a live WhatsApp session require separate device-level validation. Baileys is an unofficial WhatsApp Web integration and carries account/platform risk.
+This is an in-process E1 adapter foundation, not a production-ready multi-tenant service. It does not implement persistent customer conversation memory, a durable message ledger, `SEND_UNCERTAIN` reconcilation, cross-process session ownership, dashboards, a local API, deployment automation, or a 24/7 guarantee. Real pairing, Android background reliability, and recovery using a live WhatsApp session require separate device-level validation. Baileys is an unofficial WhatsApp Web integration and carries account/platform risk.

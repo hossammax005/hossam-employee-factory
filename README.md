@@ -8,12 +8,12 @@ Current repository work is an E1 foundation and WhatsApp adapter integration can
 - Startup recovery marks stale active records as `INTERRUPTED`; it never auto-starts them.
 - WhatsApp starts only when `HOSSAM_AUTO_START=true` is explicitly set.
 - Each employee has a separate WhatsApp auth directory under `runtime-data/whatsapp-sessions/<employee-id>/`.
-- Logout/authentication failures do not trigger automatic pairing or recreate/delete auth files.
+- Logout/authentication failures do not trigger automatic pairing or recreate/delete auth files. Pairing-code requests are available only through an explicit operator call for an unregistered session.
 - Runtime data, `.env`, customer data, logs, and WhatsApp auth files are excluded from Git.
 
 ## Local setup
 
-Use Node.js 22 or newer. Install runtime dependencies with `npm install` after creating a local `.env` from `.env.example` and adding your own Groq key. Never add `.env` or session data to Git.
+Use Node.js 22.9 or newer. Install runtime dependencies with `npm install` after creating a local `.env` from `.env.example` and adding your own Groq key. Never add `.env` or session data to Git.
 
 ## Tests
 
@@ -32,6 +32,6 @@ By default, `npm start` performs safe bootstrap/recovery only. To start the E1 a
 ## Current limitations
 
 - Message deduplication and session ownership are process-local; they are not durable or coordinated across multiple OS processes.
-- No persistent customer conversation memory, delivery ledger, `SEND_UNCERTAIN` reconcilation, dashboard, local API, or 24/7 guarantee is implemented.
+- No persistent customer conversation memory, delivery ledger, `SEND_UNCERTAIN` reconciliation, dashboard, local API, or 24/7 guarantee is implemented.
 - Baileys is an unofficial WhatsApp Web integration and carries account/platform risk.
 - Real pairing, Android background reliability, restart recovery with a live WhatsApp session, and multi-employee isolation require separate device-level validation.

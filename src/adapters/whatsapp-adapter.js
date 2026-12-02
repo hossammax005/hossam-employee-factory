@@ -9,7 +9,7 @@ class WhatsAppAdapter {
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
-    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
+    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
     claimSession(employee.id, this.sessionDir);
   }
   getConnectionState() { return this.connectionState; }
@@ -22,6 +22,7 @@ class WhatsAppAdapter {
       const baileys = this.baileys || require('@whiskeysockets/baileys');
       const auth = await baileys.useMultiFileAuthState(this.sessionDir);
       this.saveCreds = auth.saveCreds;
+      this.authState = auth.state;
       this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
       this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
@@ -58,6 +59,7 @@ class WhatsAppAdapter {
     const baileys = this.baileys || require('@whiskeysockets/baileys');
     const auth = await baileys.useMultiFileAuthState(this.sessionDir);
     this.saveCreds = auth.saveCreds;
+    this.authState = auth.state;
     this._detachListeners();
     try { await this.socket?.end?.(new Error('Reconnecting WhatsApp socket')); } catch {}
     this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
@@ -65,6 +67,14 @@ class WhatsAppAdapter {
     this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
     this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
     this._setState(CONNECTION_STATES.CONNECTING);
+  }
+  async requestPairingCode(phoneNumber) {
+    if (!this.started || !this.socket) throw new Error('Start the WhatsApp adapter before requesting a pairing code.');
+    if (this.authState?.creds?.registered) throw new Error('This WhatsApp session is already registered; pairing is not allowed.');
+    const digits = String(phoneNumber || '').replace(/\D/g, '');
+    if (!/^\d{8,15}$/.test(digits)) throw new TypeError('Provide a valid international phone number with 8-15 digits.');
+    if (typeof this.socket.requestPairingCode !== 'function') throw new Error('The active WhatsApp socket does not support pairing codes.');
+    return this.socket.requestPairingCode(digits);
   }
   async _handleMessage(message) {
     if (!message?.message || message?.key?.fromMe) return false;
