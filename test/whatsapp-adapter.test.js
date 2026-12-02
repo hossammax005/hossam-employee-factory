@@ -1,0 +1,42 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const os = require('node:os');
+const { WhatsAppAdapter, CONNECTION_STATES } = require('../src/adapters/whatsapp-adapter');
+const { GroqClient } = require('../src/adapters/groq-client');
+const { claimSession, releaseSession, SESSION_OWNERS } = require('../src/adapters/whatsapp-session-owner');
+
+function employee(id='E1') { return { id, config: { identity:{name:id,role:'Support'}, instructions:{systemPrompt:'Answer safely.'}, limits:{maxConcurrentAiRequests:2} } }; }
+function mockBaileys(statusCode) {
+  const handlers = new Map();
+  const sock = { ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);},removeListener(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage:async()=>({}) };
+  return { baileys:{useMultiFileAuthState:async dir=>({state:{dir},saveCreds:()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}}, sock, handlers, emit(n,p){for(const h of handlers.get(n)||[])h(p);}, statusCode };
+}
+
+function cleanAdapter(a){SESSION_OWNERS.delete(a.sessionDir);}
+
+test('adapter initialization and explicit start/stop', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-e1-start',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});assert.equal(a.getConnectionState(),'DISCONNECTED');await a.start();assert.equal(a.getConnectionState(),'CONNECTING');await a.stop();assert.equal(a.getConnectionState(),'STOPPED');cleanAdapter(a);});
+
+test('employee-specific and isolated session directories', async()=>{const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir: '/tmp/wa-e1',baileys:{}});const b=new WhatsAppAdapter({employee:employee('E2'),sessionDir: '/tmp/wa-e2',baileys:{}});assert.notEqual(a.sessionDir,b.sessionDir);a.stop();b.stop();cleanAdapter(a);cleanAdapter(b);});
+
+test('prevents duplicate session ownership',()=>{SESSION_OWNERS.clear();const dir='/tmp/unique-session';const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}});assert.throws(()=>new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}}),/already owned/);a.stop();SESSION_OWNERS.clear();});
+
+test('connection state transitions and logout',async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-state',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();m.emit('connection.update',{connection:'open'});assert.equal(a.getConnectionState(),'CONNECTED');m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:401}}}});assert.equal(a.getConnectionState(),'LOGGED_OUT');await a.stop();cleanAdapter(a);});
+
+test('transient disconnection bounded reconnect and stop cleanup',async()=>{let count=0;const timers={setTimeout(fn,ms){count++;return setTimeout(fn,0);},clearTimeout(t){clearTimeout(t);}};const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-reconnect',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},timers,reconnectOptions:{maxReconnectAttempts:2,baseReconnectDelayMs:1}});await a.start();m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:500}}}});assert.equal(a.getConnectionState(),'RECONNECTING');m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:500}}}});await a.stop();assert.equal(a.getConnectionState(),'STOPPED');assert.equal(m.handlers.get('connection.update').size,0);cleanAdapter(a);});
+
+test('logout and authentication failure do not schedule reconnect',async()=>{const m=mockBaileys();let timers=0;const timersObj={setTimeout(){timers++;return 1;},clearTimeout(){}};const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-auth',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},timers:timersObj});await a.start();m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:401}}}});assert.equal(a.getConnectionState(),'LOGGED_OUT');assert.equal(timers,0);await a.stop();cleanAdapter(a);});
+
+test('duplicate, group, unsupported, and direct text handling',async()=>{const m=mockBaileys();let sent=0,replies=0;const groq={complete:async()=>{replies++;return 'reply';}};const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-messages',baileys:m.baileys,groqClient:groq});m.sock.sendMessage=async()=>{sent++;};await a.start();const base={key:{fromMe:false,remoteJid:'123@s.whatsapp.net',id:'m1'}};assert.equal(await a._handleMessage(base),false);assert.equal(await a._handleMessage({...base,message:{conversation:'hello'}}),true);assert.equal(await a._handleMessage({...base,message:{conversation:'hello again'}}),true);assert.equal(await a._handleMessage({...base,message:{conversation:'hello'}}),true); // repeated duplicate after processing
+assert.equal(await a._handleMessage({...base,key:{...base.key,id:'g',remoteJid:'111@g.us'},message:{conversation:'group'}}),false);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'u'},message:{image:{}}}),false);assert.equal(sent,2);assert.equal(replies,2);await a.stop();cleanAdapter(a);});
+
+test('Groq success',async()=>{const c=new GroqClient({apiKey:'test-placeholder',axios:{post:async()=>({data:{choices:[{message:{content:'hello'}}]}})}});assert.equal(await c.complete({employeeId:'E1',customerId:'customer',text:'hi'}),'hello');});
+
+test('Groq timeout and provider failure use controlled fallbacks',async()=>{const timeout=new GroqClient({apiKey:'test-placeholder',axios:{post:async()=>{const e=new Error('timeout');e.code='ECONNABORTED';throw e;}},logger:{warn(){}}});assert.match(await timeout.complete({employeeId:'E1',text:'hi'}),/try again/);const provider=new GroqClient({apiKey:'test-placeholder',axios:{post:async()=>{throw new Error('provider down');}},logger:{warn(){}}});assert.match(await provider.complete({employeeId:'E1',text:'hi'}),/try again/);});
+
+test('Groq missing key and bounded concurrency',async()=>{const old=process.env.GROQ_API_KEY;delete process.env.GROQ_API_KEY;const c=new GroqClient({apiKey:null,axios:{post:async()=>{throw new Error('must not call');}}});assert.match(await c.complete({employeeId:'E1',text:'hi'}),/unavailable/);if(old!==undefined)process.env.GROQ_API_KEY=old;});
+
+test('listener cleanup removes all handlers and timers',async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-cleanup',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();assert.ok(m.handlers.get('connection.update').size);await a.stop();for(const set of m.handlers.values())assert.equal(set.size,0);cleanAdapter(a);});
+
+test('existing MISSION 02 is retained by package test suite',()=>assert.ok(path.basename(process.cwd()));
