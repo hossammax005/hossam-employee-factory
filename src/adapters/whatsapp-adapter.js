@@ -11,12 +11,17 @@ class WhatsAppAdapter {
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
     this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
     claimSession(employee.id, this.sessionDir);
+    this.sessionClaimed = true;
   }
   getConnectionState() { return this.connectionState; }
   _setState(state) { this.connectionState = state; }
   _listen(event, handler) { this.socket.ev.on(event, handler); this.handlers.push([event, handler]); }
   async start() {
     if (this.started) return { state: this.connectionState, alreadyStarted: true };
+    if (!this.sessionClaimed) {
+      claimSession(this.employee.id, this.sessionDir);
+      this.sessionClaimed = true;
+    }
     this.started = true; this._setState(CONNECTION_STATES.CONNECTING);
     try {
       const baileys = this.baileys || require('@whiskeysockets/baileys');
@@ -28,7 +33,7 @@ class WhatsAppAdapter {
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
       this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
       return { state: this.connectionState, alreadyStarted: false };
-    } catch (error) { this._setState(CONNECTION_STATES.ERROR); this.started = false; releaseSession(this.employee.id, this.sessionDir); throw error; }
+    } catch (error) { this._setState(CONNECTION_STATES.ERROR); this.started = false; releaseSession(this.employee.id, this.sessionDir); this.sessionClaimed = false; throw error; }
   }
   _onConnectionUpdate(update, baileys) {
     if (update?.connection === 'open') { this.reconnectAttempts = 0; this._setState(CONNECTION_STATES.CONNECTED); return; }
@@ -102,7 +107,7 @@ class WhatsAppAdapter {
     this.started = false; this._clearReconnectTimer();
     this._detachListeners();
     try { await this.socket?.end?.(); } catch (error) { this.logger?.warn?.('WhatsApp socket close failed:', error.message); }
-    this.socket = null; this._setState(CONNECTION_STATES.STOPPED); releaseSession(this.employee.id, this.sessionDir);
+    this.socket = null; this._setState(CONNECTION_STATES.STOPPED); releaseSession(this.employee.id, this.sessionDir); this.sessionClaimed = false;
     return { state: this.connectionState };
   }
 }

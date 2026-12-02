@@ -50,3 +50,15 @@ test('session ownership is released after stop', async()=>{
   const m=mockBaileys();const dir='/tmp/wa-released';const a=new WhatsAppAdapter({employee:employee(),sessionDir:dir,baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});
   await a.start();await a.stop();const b=new WhatsAppAdapter({employee:employee(),sessionDir:dir,baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await b.stop();cleanAdapter(b);
 });
+
+test('session ownership is reacquired on adapter restart', async()=>{
+  const m=mockBaileys();const dir='/tmp/wa-restart-ownership';
+  const a=new WhatsAppAdapter({employee:employee(),sessionDir:dir,baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});
+  await a.start();await a.stop();
+  const b=new WhatsAppAdapter({employee:employee(),sessionDir:dir,baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});
+  await b.start();
+  await assert.rejects(()=>a.start(),/already owned/);
+  await b.stop();
+  await a.start();await a.stop();
+  cleanAdapter(a);cleanAdapter(b);
+});
