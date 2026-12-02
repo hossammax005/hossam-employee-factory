@@ -1,63 +1,31 @@
-const { makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
-const axios = require('axios');
-const qrcode = require('qrcode-terminal');
+'use strict';
+const path = require('node:path');
+const { ensureE1 } = require('./scripts/create-e1');
+const { EmployeeRepository } = require('./src/employees/employee-repository');
+const { EmployeeLifecycle } = require('./src/runtime/employee-lifecycle');
+const { WhatsAppAdapter } = require('./src/adapters/whatsapp-adapter');
+const { GroqClient } = require('./src/adapters/groq-client');
 
-const GROQ_API_KEY = "حط_مفتاح_الـ_GROQ_هنا"; // مفتاح الـ API 
-
-const SYSTEM_PROMPT = `
-أنت مساعد ذكي ومحترف لمطعم "طاسة وعيش".
-قائمة المنتجات والأسعار:
-1. طاسة فلافل مشكل بالجبنة - 45 جنيه
-2. سندوتش شطارة (فراخ بانيه مقرمش) - 55 جنيه
-3. طاسة بطاطس محمرة بالصوص - 35 جنيه
-مهتك: استقبال الزباين، عرض القائمة بلطف، وتجميع أوردرات الدليفري (الاسم، العنوان، التليفون).
-`;
-
-async function startBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_session');
-    const sock = makeWASocket({ auth: state, printQRInTerminal: true });
-
-    sock.ev.on('connection.update', (update) => {
-        const { connection, lastDisconnect } = update;
-        if (connection === 'close') {
-            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) startBot();
-        } else if (connection === 'open') {
-            console.log('⚡ الموظف الرقمي جاهز ومتصل بواتساب بنجاح وجاهز للبيع!');
-        }
-    });
-
-    sock.ev.on('messages.upsert', async ({ messages }) => {
-        const msg = messages[0];
-        if (!msg.message || msg.key.fromMe) return;
-
-        const senderID = msg.key.remoteJid;
-        const textMessage = msg.message.conversation || msg.message.extendedTextMessage?.text;
-
-        if (!textMessage) return;
-
-        console.log(`رسالة جائعة من العميل: ${textMessage}`);
-
-        try {
-            const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-                model: 'llama-3.3-70b-versatile',
-                messages: [
-                    { role: 'system', content: SYSTEM_PROMPT },
-                    { role: 'user', content: textMessage }
-                ]
-            }, {
-                headers: { 'Authorization': `Bearer ${GROQ_API_KEY}` }
-            });
-
-            const replyText = response.data.choices[0].message.content;
-            await sock.sendMessage(senderID, { text: replyText });
-
-        } catch (error) {
-            console.error('خطأ في معالجة الرد:', error.message);
-        }
-    });
-
-    sock.ev.on('creds.update', saveCreds);
+async function createLifecycle({ dataDir = process.env.HOSSAM_DATA_DIR || path.join(process.cwd(), 'runtime-data'), ...options } = {}) {
+  const repository = new EmployeeRepository(dataDir);
+  const lifecycle = new EmployeeLifecycle({ repository, adapterFactory: async employee => {
+    const sessionDir = path.join(dataDir, 'whatsapp-sessions', employee.id);
+    const groqClient = options.groqClient || new GroqClient({ model: employee.config?.groq?.model || process.env.GROQ_MODEL });
+    return new WhatsAppAdapter({ employee, sessionDir, groqClient, baileys: options.baileys, logger: options.logger || console });
+  }});
+  return { lifecycle, repository };
 }
 
-startBot();
+async function main() {
+  const dataDir = process.env.HOSSAM_DATA_DIR || path.join(process.cwd(), 'runtime-data');
+  const { employee } = await ensureE1({ dataDir });
+  const { lifecycle, repository } = await createLifecycle({ dataDir });
+  await lifecycle.recoverInterrupted();
+  if (String(process.env.HOSSAM_AUTO_START).toLower === 'true') await lifecycle.start(employee);
+  if (process.once) {
+    process.once('SIGINT', async () => { await lifecycle.stop(employee.id); process.exit(0); });
+  }
+}
+
+if (require.main === module) main().catch(error => { console.error('Runtime startup failed:', error.message); process.exitCode = 1; });
+module.exports = { createLifecycle, main };
