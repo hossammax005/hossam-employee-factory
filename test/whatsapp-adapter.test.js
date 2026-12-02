@@ -62,3 +62,14 @@ test('session ownership is reacquired on adapter restart', async()=>{
   await a.start();await a.stop();
   cleanAdapter(a);cleanAdapter(b);
 });
+
+test('messages without WhatsApp IDs are not deduplicated by identical text', async()=>{
+  const m=mockBaileys();let sent=0,replies=0;
+  const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-no-id-dedupe',baileys:m.baileys,groqClient:{complete:async()=>{replies++;return 'reply';}}});
+  m.sock.sendMessage=async()=>{sent++;};
+  await a.start();
+  const msg={key:{fromMe:false,remoteJid:'123@s.whatsapp.net'},message:{conversation:'same text'}};
+  await a._handleMessage(msg);await a._handleMessage(msg);
+  assert.equal(replies,2);assert.equal(sent,2);
+  await a.stop();cleanAdapter(a);
+});
