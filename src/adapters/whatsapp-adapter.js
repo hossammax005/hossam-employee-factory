@@ -88,10 +88,12 @@ class WhatsAppAdapter {
     const text = message.message.conversation || message.message.extendedTextMessage?.text;
     if (typeof text !== 'string' || !text.trim()) return false;
     const id = message?.key?.id;
-    const dedupeKey = id ? `${this.employee.id}:${id}` : `${this.employee.id}:${customerId}:${text}`;
-    if (this.seenMessageKeys.has(dedupeKey)) return true;
-    this.seenMessageKeys.add(dedupeKey);
-    if (this.seenMessageKeys.size > 5000) this.seenMessageKeys.delete(this.seenMessageKeys.values().next().value);
+    if (id) {
+      const dedupeKey = `${this.employee.id}:${id}`;
+      if (this.seenMessageKeys.has(dedupeKey)) return true;
+      this.seenMessageKeys.add(dedupeKey);
+      if (this.seenMessageKeys.size > 5000) this.seenMessageKeys.delete(this.seenMessageKeys.values().next().value);
+    }
     if (!this.groqClient || typeof this.groqClient.complete !== 'function') throw new Error('Groq client is not configured.');
     const previous = this.customerQueues.get(customerId) || Promise.resolve();
     const task = previous.catch(() => {}).then(async () => {
