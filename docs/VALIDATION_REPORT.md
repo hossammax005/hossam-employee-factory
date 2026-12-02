@@ -23,8 +23,8 @@ Tests use mocked Baileys sockets and Groq/axios responses. They did not contact 
 
 ## Not verified
 
-- Local runtime dependency installation is unavailable because the execution container has no outbound package-registry access. GitHub Actions successfully generated the lockfile, ran `npm ci`, and uploaded the generated lockfile artifact (workflow run `46941636804`); the lockfile is not yet committed to this candidate branch.
-- GitHub Actions for the latest candidate commit after the workflow update; the earlier dependency-install run passed, but the later automatic lockfile commit step needs a clean run.
+- Local runtime dependency installation is unavailable because the execution container has no outbound package-registry access. GitHub Actions successfully generated the lockfile, ran `npm ci`, and uploaded the generated lockfile artifact (workflow run `46941636804`). The verified lockfile was then added to the candidate branch in commit `7fac220e10abc9a3a509035469dd75cf5e543412`.
+- The latest PR-head CI run after the lockfile commit is pending; the earlier dependency-install run and mock test suite passed on the same source tree.
 - Real WhatsApp pairing, real customer messages, live Groq responses, Termux deployment, Android background survival, and restart recovery with the golden session.
 
 ## Safety boundary

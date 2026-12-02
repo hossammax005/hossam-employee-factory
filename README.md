@@ -13,7 +13,7 @@ Current repository work is an E1 foundation and WhatsApp adapter integration can
 
 ## Local setup
 
-Use Node.js 22.9 or newer. Install runtime dependencies with `npm install` after creating a local `.env` from `.env.example` and adding your own Groq key. Never add `.env` or session data to Git.
+Use Node.js 22.9 or newer. Install runtime dependencies with `npm ci` after creating a local `.env` from `.env.example` and adding your own Groq key. Never add `.env` or session data to Git.
 
 ## Tests
 

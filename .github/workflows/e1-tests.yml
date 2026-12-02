@@ -3,9 +3,9 @@ on:
   pull_request:
     branches: [main, integration/e1-whatsapp-adapter]
   push:
-    branches: [mission-02/e1-data-integrity-hardening, integration/e1-whatsapp-adapter, fix/e1-adapter-runtime-2026-12-02, verify/e1-adapter-runtime-2026-12-02, verify/e1-adapter-runtime-lockfile-2026-12-02]
+    branches: [mission-02/e1-data-integrity-hardening, integration/e1-whatsapp-adapter, fix/e1-adapter-runtime-2026-12-02, verify/e1-adapter-runtime-2026-12-02]
 permissions:
-  contents: write
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -20,18 +20,6 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Run mock-based test suite
         run: npm test
-      - name: Commit generated package lock on the candidate branch
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/fix/e1-adapter-runtime-2026-12-02' || github.ref == 'refs/heads/verify/e1-adapter-runtime-lockfile-2026-12-02' || github.ref == 'refs/heads/verify/e1-adapter-runtime-2026-12-02')
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package-lock.json
-          if git diff --cached --quiet; then
-            echo "Package lock is already committed."
-          else
-            git commit -m "Add lockfile for runtime dependencies"
-            git push origin "HEAD:${GITHUB_REF}"
-          fi
       - name: Upload generated package lock
         uses: actions/upload-artifact@v4
         with:
