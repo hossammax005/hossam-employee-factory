@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main, integration/e1-whatsapp-adapter]
   push:
-    branches: [mission-02/e1-data-integrity-hardening, integration/e1-whatsapp-adapter, fix/e1-adapter-runtime-2026-12-02, verify/e1-adapter-runtime-2026-12-02]
+    branches: [mission-02/e1-data-integrity-hardening, integration/e1-whatsapp-adapter, 'fix/**', 'verify/**']
 permissions:
   contents: read
 jobs:
