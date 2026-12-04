@@ -100,8 +100,15 @@ class WhatsAppAdapter {
       await this.deliveryLedger.saveReply(this.employee.id, messageId, reply);
     }
     if (typeof reply !== 'string' || !reply.trim()) throw new Error('Delivery ledger has no saved reply for a sendable message.');
+    // A disconnect/stop before the send boundary is safe to retry after the next open event.
+    if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) return false;
     // Persist uncertainty BEFORE calling WhatsApp: a timeout or process crash must never trigger an automatic duplicate send.
     await this.deliveryLedger.markSendUncertain(this.employee.id, messageId);
+    // No await between this check and sendMessage: if the adapter stopped before the call, restore the known-unsent reply.
+    if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) {
+      await this.deliveryLedger.resolveUncertain(this.employee.id, messageId, 'confirmed_not_sent');
+      return false;
+    }
     await this.socket.sendMessage(customerId, { text: reply });
     await this.deliveryLedger.markSentPendingSave(this.employee.id, messageId);
     await this.deliveryLedger.complete(this.employee.id, messageId);
