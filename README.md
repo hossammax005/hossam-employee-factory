@@ -9,6 +9,7 @@ Current repository work is an E1 foundation and WhatsApp adapter integration can
 - WhatsApp starts only when `HOSSAM_AUTO_START=true` is explicitly set.
 - Each employee has a separate WhatsApp auth directory under `runtime-data/whatsapp-sessions/<employee-id>/`.
 - Logout/authentication failures do not trigger automatic pairing or recreate/delete auth files. Pairing-code requests are available only through an explicit operator call for an unregistered session.
+- Before opening a socket, the adapter reads only `creds.json` and classifies the session. A `me` identity without `account` is incomplete even if `registered=false`; malformed or unknown auth state is refused without repairing or deleting files. Pairing codes are allowed only for a fresh session.
 - Runtime data, `.env`, customer data, logs, and WhatsApp auth files are excluded from Git.
 
 ## Local setup
