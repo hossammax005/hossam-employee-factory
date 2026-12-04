@@ -15,7 +15,14 @@ const {
 
 const fresh = () => ({ registered: false });
 const incomplete = () => ({ registered: false, me: { id: '15550000001@s.whatsapp.net' } });
-const recorded = () => ({ registered: false, me: { id: '15550000001@s.whatsapp.net' }, account: { details: { type: 'Buffer', data: 'AAEC' } } });
+const bytes = () => ({ type: 'Buffer', data: [0, 1, 2] });
+const validAccount = () => ({
+  details: bytes(),
+  accountSignatureKey: bytes(),
+  accountSignature: bytes(),
+  deviceSignature: bytes()
+});
+const recorded = () => ({ registered: false, me: { id: '15550000001@s.whatsapp.net' }, account: validAccount() });
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hossam-session-'));
@@ -32,6 +39,19 @@ test('classifies me without account as INCOMPLETE regardless of registered=false
 
 test('classifies me plus account as PAIRING_RECORDED even when registered=false', () => {
   assert.deepEqual(classifyCreds(recorded()), { state: S.PAIRING_RECORDED, reason: 'ACCOUNT_RECORDED' });
+});
+
+test('rejects empty or incomplete Baileys account identity fields', () => {
+  const me = { id: '15550000001@s.whatsapp.net' };
+  const valid = validAccount();
+  for (const account of [
+    {},
+    { details: bytes() },
+    { ...valid, deviceSignature: { type: 'Buffer', data: [] } },
+    { ...valid, accountSignature: { type: 'Buffer', data: 'AAEC' } }
+  ]) {
+    assert.equal(classifyCreds({ registered: false, me, account }).state, S.CORRUPT_OR_UNKNOWN);
+  }
 });
 
 test('rejects malformed or contradictory credentials as CORRUPT_OR_UNKNOWN', () => {
