@@ -25,6 +25,19 @@ class SessionNotStartableError extends Error {
   }
 }
 
+function isNonEmptyBytes(value) {
+  if (value instanceof Uint8Array) return value.length > 0;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value.type !== 'Buffer' || !Array.isArray(value.data) || value.data.length === 0) return false;
+  return value.data.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255);
+}
+
+function isValidAccount(account) {
+  if (!account || typeof account !== 'object' || Array.isArray(account)) return false;
+  return ['details', 'accountSignatureKey', 'accountSignature', 'deviceSignature']
+    .every(field => isNonEmptyBytes(account[field]));
+}
+
 function classifyCreds(creds) {
   if (!creds || typeof creds !== 'object' || Array.isArray(creds)) {
     return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_NOT_OBJECT' };
@@ -37,7 +50,7 @@ function classifyCreds(creds) {
       typeof creds.me.id !== 'string' || !creds.me.id)) {
     return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'ME_INVALID' };
   }
-  if (hasAccount && (typeof creds.account !== 'object' || Array.isArray(creds.account))) {
+  if (hasAccount && !isValidAccount(creds.account)) {
     return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'ACCOUNT_INVALID' };
   }
   if (hasAccount && !hasMe) {
