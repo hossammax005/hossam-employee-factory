@@ -22,7 +22,19 @@ class EmployeeRepository {
   async save(record){await this.store.writeJson(this.employeeDir(record.id)+'/employee.json',record);return record;}
   async saveVersion(id,v,snapshot){await this.store.writeJsonExclusive(this.employeeDir(id)+'/versions/'+this.versionName(v),snapshot);return snapshot;}
   async removeUncommittedVersion(id,v){await this.store.remove(this.employeeDir(id)+'/versions/'+this.versionName(v));}
-  async getVersion(id,v){return this.store.readJson(this.employeeDir(id)+'/versions/'+this.versionName(v));}
-  async listVersions(id){const dir=this.employeeDir(id)+'/versions',entries=await this.store.list(dir),out=[];for(const e of entries){if(e.isFile()&&/^v\d{6}\.json$/.test(e.name)){const v=await this.store.readJson(dir+'/'+e.name);if(v)out.push(v);}}return out.sort((a,b)=>a.version-b.version);}
+  async readVersionFile(id,v){
+    const relative=this.employeeDir(id)+'/versions/'+this.versionName(v);
+    let stat;
+    try{stat=await fsStat(this.store.resolve(relative));}catch(e){if(e.code==='ENOENT')return null;throw e;}
+    if(stat.size===0){await this.store.remove(relative);return null;}
+    return this.store.readJson(relative);
+  }
+  async getVersion(id,v){return this.withEmployeeLock(id,()=>this.readVersionFile(id,v));}
+  async listVersions(id){return this.withEmployeeLock(id,async()=>{
+    const dir=this.employeeDir(id)+'/versions',entries=await this.store.list(dir),out=[];
+    for(const e of entries){if(e.isFile()&&/^v\d{6}\.json$/.test(e.name)){const name=dir+'/'+e.name;let stat;try{stat=await fsStat(this.store.resolve(name));}catch(error){if(error.code==='ENOENT')continue;throw error;}if(stat.size===0){await this.store.remove(name);continue;}const v=await this.store.readJson(name);if(v)out.push(v);}}
+    return out.sort((a,b)=>a.version-b.version);
+  });}
 }
+const fsStat=require('node:fs/promises').stat;
 module.exports={EmployeeRepository,EMPLOYEE_ID_PATTERN};
