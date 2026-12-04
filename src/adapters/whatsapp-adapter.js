@@ -4,11 +4,12 @@ const { claimSession, releaseSession } = require('./whatsapp-session-owner');
 const { inspectSessionDir, assertSessionStartable, classifyCreds, assertPairingAllowed } = require('./whatsapp-session-state');
 const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTING:'CONNECTING', CONNECTED:'CONNECTED', RECONNECTING:'RECONNECTING', LOGGED_OUT:'LOGGED_OUT', ERROR:'ERROR', STOPPED:'STOPPED' });
 class WhatsAppAdapter {
-  constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {} } = {}) {
+  constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {}, pairingReadyTimeoutMs = 15000 } = {}) {
     if (!employee?.id) throw new TypeError('WhatsAppAdapter requires an employee with an id.');
     this.employee = employee; this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.deliveryLedger = deliveryLedger; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
+    this.pairingReadyTimeoutMs = Math.max(1000, Number.isInteger(pairingReadyTimeoutMs) ? pairingReadyTimeoutMs : 15000);
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
     this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null;
     claimSession(employee.id, this.sessionDir);
@@ -40,7 +41,13 @@ class WhatsAppAdapter {
   _onConnectionUpdate(update, baileys) {
     if (update?.connection === 'open') { this.reconnectAttempts = 0; this._setState(CONNECTION_STATES.CONNECTED); this.pendingResume = this._resumePendingDeliveries().catch(error => this.logger?.error?.('WhatsApp pending delivery recovery failed:', error.message)); return; }
     if (update?.connection !== 'close') return;
-    const statusCode = update?.lastDisconnect?.error?.output?.statusCode;
+    const disconnectError = update?.lastDisconnect?.error;
+    const statusCode = disconnectError?.output?.statusCode;
+    this.logger?.warn?.('WhatsApp connection closed:', {
+      statusCode: statusCode ?? null,
+      message: disconnectError?.message || 'Unknown disconnect reason',
+      reason: disconnectError?.data?.reason || disconnectError?.output?.payload?.message || null
+    });
     const loggedOutCode = baileys?.DisconnectReason?.loggedOut ?? 401;
     if (statusCode === loggedOutCode || statusCode === 401 || statusCode === 403) { this._clearReconnectTimer(); this._setState(CONNECTION_STATES.LOGGED_OUT); return; }
     if (this.reconnectAttempts >= this.maxReconnectAttempts) { this._setState(CONNECTION_STATES.ERROR); return; }
@@ -80,13 +87,81 @@ class WhatsAppAdapter {
     this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
     this._setState(CONNECTION_STATES.CONNECTING);
   }
+  async _waitForPairingReadiness(socket) {
+    if (typeof socket.waitForSocketOpen !== 'function') {
+      throw new Error('The active WhatsApp socket cannot confirm transport readiness.');
+    }
+
+    const timeoutMs = this.pairingReadyTimeoutMs;
+    const transport = socket.ws;
+    if (!transport || typeof transport.once !== 'function') {
+      throw new Error('The active WhatsApp socket cannot expose its handshake event safely.');
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let timeout;
+      const cleanup = () => {
+        if (timeout !== undefined) this.timers.clearTimeout(timeout);
+        transport.removeListener?.('frame', onFrame);
+        transport.removeListener?.('close', onClose);
+        transport.removeListener?.('error', onClose);
+      };
+      const finish = error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      const onFrame = () => {
+        // Baileys 6.7.24 emits the initial server handshake frame here.
+        // Let Baileys' earlier frame listener finish processing it before pairing.
+        setImmediate(() => {
+          if (!this.started || this.socket !== socket || this.connectionState !== CONNECTION_STATES.CONNECTING) {
+            finish(new Error('WhatsApp connection changed before pairing became ready.'));
+            return;
+          }
+          if (transport.isOpen === false) {
+            finish(new Error('WhatsApp transport closed before pairing became ready.'));
+            return;
+          }
+          finish();
+        });
+      };
+      const onClose = error => finish(new Error(`WhatsApp connection closed before pairing became ready: ${error?.message || 'connection closed'}`));
+
+      timeout = this.timers.setTimeout(
+        () => finish(new Error(`Timed out waiting for WhatsApp pairing readiness after ${timeoutMs}ms.`)),
+        timeoutMs
+      );
+      transport.once('frame', onFrame);
+      transport.once('close', onClose);
+      transport.once('error', onClose);
+
+      Promise.resolve()
+        .then(() => socket.waitForSocketOpen())
+        .then(() => {
+          if (transport.isOpen === false) {
+            finish(new Error('WhatsApp transport closed before the handshake began.'));
+          }
+        })
+        .catch(error => finish(new Error(`WhatsApp transport did not open: ${error?.message || 'unknown error'}`)));
+    });
+  }
+
   async requestPairingCode(phoneNumber) {
     if (!this.started || !this.socket) throw new Error('Start the WhatsApp adapter before requesting a pairing code.');
     assertPairingAllowed(this.sessionInspection, this.authState?.creds);
     const digits = String(phoneNumber || '').replace(/\D/g, '');
     if (!/^\d{8,15}$/.test(digits)) throw new TypeError('Provide a valid international phone number with 8-15 digits.');
     if (typeof this.socket.requestPairingCode !== 'function') throw new Error('The active WhatsApp socket does not support pairing codes.');
-    return this.socket.requestPairingCode(digits);
+    const socket = this.socket;
+    await this._waitForPairingReadiness(socket);
+    if (!this.started || this.socket !== socket || this.connectionState !== CONNECTION_STATES.CONNECTING) {
+      throw new Error('WhatsApp connection is not ready for pairing.');
+    }
+    return socket.requestPairingCode(digits);
   }
   async _processWithLedger({ messageId, customerId, text }) {
     const record = await this.deliveryLedger.begin({ employeeId: this.employee.id, messageId, customerId, inboundText: text });
