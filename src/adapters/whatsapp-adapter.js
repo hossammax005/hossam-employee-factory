@@ -6,7 +6,7 @@ const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTIN
 class WhatsAppAdapter {
   constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {}, pairingReadyTimeoutMs = 15000, pairingHandshakeGraceMs = 500 } = {}) {
     if (!employee?.id) throw new TypeError('WhatsAppAdapter requires an employee with an id.');
-    this.employee = employee; this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
+    this.employee = employee; this.allowedSenders = employee.config?.messaging?.allowedSenders === undefined ? null : new Set(employee.config.messaging.allowedSenders); this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.deliveryLedger = deliveryLedger; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.pairingReadyTimeoutMs = Math.max(1000, Number.isInteger(pairingReadyTimeoutMs) ? pairingReadyTimeoutMs : 15000);
@@ -251,6 +251,7 @@ class WhatsAppAdapter {
     if (!message?.message || message?.key?.fromMe) return false;
     const customerId = message?.key?.remoteJid;
     if (typeof customerId !== 'string' || customerId.endsWith('@g.us') || customerId.endsWith('@broadcast') || customerId === 'status@broadcast') return false;
+    if (this.allowedSenders && !this.allowedSenders.has(customerId)) return false;
     const text = message.message.conversation || message.message.extendedTextMessage?.text;
     if (typeof text !== 'string' || !text.trim()) return false;
     const id = message?.key?.id;
