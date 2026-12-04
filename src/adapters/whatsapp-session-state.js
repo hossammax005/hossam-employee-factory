@@ -125,11 +125,12 @@ function assertSessionStartable(inspection) {
 }
 
 function assertPairingAllowed(inspection, creds) {
+  if (inspection?.state !== SESSION_STATES.FRESH) {
+    throw new Error('Pairing is allowed only for a fresh WhatsApp session.');
+  }
   const inMemory = classifyCreds(creds);
-  if (inspection?.state !== SESSION_STATES.FRESH || inMemory.state !== SESSION_STATES.FRESH) {
-    const state = inspection?.state === SESSION_STATES.FRESH ? inMemory.state : inspection?.state;
-    const reason = inspection?.state === SESSION_STATES.FRESH ? inMemory.reason : inspection?.reason;
-    throw new SessionNotStartableError(state, reason || 'PAIRING_NOT_ALLOWED');
+  if (inMemory.state !== SESSION_STATES.FRESH) {
+    throw new SessionNotStartableError(inMemory.state, inMemory.reason || 'PAIRING_NOT_ALLOWED');
   }
   return true;
 }
