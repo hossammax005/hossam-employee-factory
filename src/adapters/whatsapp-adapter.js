@@ -70,7 +70,19 @@ class WhatsAppAdapter {
   async _reconnect() {
     if (!this.started) return;
     const baileys = this.baileys || require('@whiskeysockets/baileys');
+
+    // Revalidate both persisted and Baileys-loaded credentials before every replacement socket.
+    const sessionInspection = await inspectSessionDir(this.sessionDir);
+    assertSessionStartable(sessionInspection);
     const auth = await baileys.useMultiFileAuthState(this.sessionDir);
+    const authInspection = classifyCreds(auth.state?.creds);
+    assertSessionStartable(authInspection);
+    if (sessionInspection.state !== authInspection.state) {
+      throw new Error('WhatsApp session changed during reconnect; refusing to continue.');
+    }
+
+    this.sessionInspection = sessionInspection;
+    this.authInspection = authInspection;
     this.saveCreds = auth.saveCreds;
     this.authState = auth.state;
     this._detachListeners();
