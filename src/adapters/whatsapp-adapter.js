@@ -10,7 +10,7 @@ class WhatsAppAdapter {
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.deliveryLedger = deliveryLedger; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
-    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
+    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null;
     claimSession(employee.id, this.sessionDir);
     this.sessionClaimed = true;
   }
@@ -38,7 +38,7 @@ class WhatsAppAdapter {
     } catch (error) { this._setState(CONNECTION_STATES.ERROR); this.started = false; releaseSession(this.employee.id, this.sessionDir); this.sessionClaimed = false; throw error; }
   }
   _onConnectionUpdate(update, baileys) {
-    if (update?.connection === 'open') { this.reconnectAttempts = 0; this._setState(CONNECTION_STATES.CONNECTED); return; }
+    if (update?.connection === 'open') { this.reconnectAttempts = 0; this._setState(CONNECTION_STATES.CONNECTED); this.pendingResume = this._resumePendingDeliveries().catch(error => this.logger?.error?.('WhatsApp pending delivery recovery failed:', error.message)); return; }
     if (update?.connection !== 'close') return;
     const statusCode = update?.lastDisconnect?.error?.output?.statusCode;
     const loggedOutCode = baileys?.DisconnectReason?.loggedOut ?? 401;
@@ -107,6 +107,31 @@ class WhatsAppAdapter {
     await this.deliveryLedger.complete(this.employee.id, messageId);
     return true;
   }
+  _enqueueCustomer(customerId, handler) {
+    const previous = this.customerQueues.get(customerId) || Promise.resolve();
+    const task = previous.catch(() => {}).then(handler);
+    this.customerQueues.set(customerId, task);
+    return task.finally(() => { if (this.customerQueues.get(customerId) === task) this.customerQueues.delete(customerId); });
+  }
+  async _resumePendingDeliveries() {
+    if (!this.deliveryLedger || !this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) return { resumed: 0 };
+    if (this.resumePromise) return this.resumePromise;
+    this.resumePromise = (async () => {
+      let resumed = 0;
+      const records = await this.deliveryLedger.list(this.employee.id);
+      for (const record of records) {
+        if (!['PROCESSING', 'REPLY_READY'].includes(record.status)) continue;
+        if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) break;
+        await this._enqueueCustomer(record.customerId, async () => {
+          if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) return false;
+          return this._processWithLedger({ messageId: record.messageId, customerId: record.customerId, text: record.inboundText });
+        });
+        resumed++;
+      }
+      return { resumed };
+    })();
+    try { return await this.resumePromise; } finally { this.resumePromise = null; }
+  }
   async _handleMessage(message) {
     if (!message?.message || message?.key?.fromMe) return false;
     const customerId = message?.key?.remoteJid;
@@ -124,16 +149,13 @@ class WhatsAppAdapter {
       this.seenMessageKeys.add(dedupeKey);
       if (this.seenMessageKeys.size > 5000) this.seenMessageKeys.delete(this.seenMessageKeys.values().next().value);
     }
-    const previous = this.customerQueues.get(customerId) || Promise.resolve();
-    const task = previous.catch(() => {}).then(async () => {
+    return this._enqueueCustomer(customerId, async () => {
       if (this.deliveryLedger) return this._processWithLedger({ messageId: id, customerId, text });
       if (!this.groqClient || typeof this.groqClient.complete !== 'function') throw new Error('Groq client is not configured.');
       const reply = await this.groqClient.complete({ employeeId: this.employee.id, customerId, text, systemPrompt: this.employee.config?.instructions?.systemPrompt });
       if (typeof reply === 'string' && reply.trim()) await this.socket.sendMessage(customerId, { text: reply });
       return true;
     });
-    this.customerQueues.set(customerId, task);
-    try { return await task; } finally { if (this.customerQueues.get(customerId) === task) this.customerQueues.delete(customerId); }
   }
   _clearReconnectTimer() { if (this.reconnectTimer !== null) { this.timers.clearTimeout(this.reconnectTimer); this.reconnectTimer = null; } }
   async stop() {
