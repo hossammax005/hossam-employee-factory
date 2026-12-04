@@ -51,3 +51,31 @@ By default, `npm start` performs safe bootstrap/recovery only. To start the E1 a
 - No persistent customer conversation memory, dashboard, local API, or 24/7 guarantee is implemented.
 - Baileys is an unofficial WhatsApp Web integration and carries account/platform risk.
 - Real pairing, Android background reliability, restart recovery with a live WhatsApp session, and multi-employee isolation require separate device-level validation.
+
+
+## Managing multiple employees (E2 foundation)
+
+The explicit employee manager supports independent employee records and sessions while keeping creation separate from WhatsApp startup:
+
+```sh
+npm run employees -- create E2 --name "Restaurant Assistant" --role "Restaurant Support" --prompt "Answer restaurant questions using only the approved menu and business information." --model "openai/gpt-oss-120b" --max-ai 1
+npm run employees -- list
+```
+
+Creation writes a STOPPED employee record only. It does not connect WhatsApp or request pairing. Each employee gets its own session directory at `runtime-data/whatsapp-sessions/<employee-id>/`, its own instructions/model/concurrency settings, and the shared `GROQ_API_KEY` from the local environment. Never commit `.env` or session data.
+
+Pairing is an explicit operator action for a fresh session:
+
+```sh
+npm run employees -- pair E2 201XXXXXXXXX
+```
+
+Enter the displayed code in WhatsApp > Linked Devices and keep the process running until the connection completes. Do not use this command against an existing employee session or the live E1 session.
+
+After pairing, run one or more selected employees in a single Node process:
+
+```sh
+npm run employees -- run E2
+```
+
+Press Ctrl+C to stop the employees managed by that process. Do not launch separate manager processes against the same `runtime-data` directory; session ownership and ledger locks are process-local. A WhatsApp connection failure does not affect the existing E1 runtime in its separate directory.

@@ -11,7 +11,12 @@ async function createLifecycle({ dataDir = process.env.HOSSAM_DATA_DIR || path.j
   const deliveryLedger = new DeliveryLedger(dataDir);
   const lifecycle = new EmployeeLifecycle({ repository, adapterFactory: async employee => {
     const sessionDir = path.join(dataDir, 'whatsapp-sessions', employee.id);
-    const groqClient = options.groqClient || new GroqClient({ model: employee.config?.groq?.model || process.env.GROQ_MODEL, axios: options.axios, logger: options.logger || console });
+    const groqClient = options.groqClient || new GroqClient({
+      model: employee.config?.groq?.model || process.env.GROQ_MODEL,
+      maxConcurrent: employee.config?.limits?.maxConcurrentAiRequests || 2,
+      axios: options.axios,
+      logger: options.logger || console
+    });
     return new WhatsAppAdapter({ employee, sessionDir, groqClient, deliveryLedger, baileys: options.baileys, logger: options.logger || console });
   }});
   return { lifecycle, repository, deliveryLedger };

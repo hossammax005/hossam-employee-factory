@@ -6,6 +6,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node --env-file-if-exists=.env index.js",
+    "employees": "node scripts/manage-employees.js",
     "test": "node --test test/*.test.js",
     "test:e1": "node --test test/e1.test.js",
     "test:whatsapp": "node --test test/whatsapp-adapter.test.js test/pairing-code.test.js"
