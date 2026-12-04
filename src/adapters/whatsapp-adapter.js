@@ -4,10 +4,10 @@ const { claimSession, releaseSession } = require('./whatsapp-session-owner');
 const { inspectSessionDir, assertSessionStartable, classifyCreds, assertPairingAllowed } = require('./whatsapp-session-state');
 const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTING:'CONNECTING', CONNECTED:'CONNECTED', RECONNECTING:'RECONNECTING', LOGGED_OUT:'LOGGED_OUT', ERROR:'ERROR', STOPPED:'STOPPED' });
 class WhatsAppAdapter {
-  constructor({ employee, sessionDir, baileys, groqClient, logger = console, timers = globalThis, reconnectOptions = {} } = {}) {
+  constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {} } = {}) {
     if (!employee?.id) throw new TypeError('WhatsAppAdapter requires an employee with an id.');
     this.employee = employee; this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
-    this.baileys = baileys || null; this.groqClient = groqClient || null; this.logger = logger; this.timers = timers;
+    this.baileys = baileys || null; this.groqClient = groqClient || null; this.deliveryLedger = deliveryLedger; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
     this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
@@ -19,23 +19,17 @@ class WhatsAppAdapter {
   _listen(event, handler) { this.socket.ev.on(event, handler); this.handlers.push([event, handler]); }
   async start() {
     if (this.started) return { state: this.connectionState, alreadyStarted: true };
-    if (!this.sessionClaimed) {
-      claimSession(this.employee.id, this.sessionDir);
-      this.sessionClaimed = true;
-    }
+    if (!this.sessionClaimed) { claimSession(this.employee.id, this.sessionDir); this.sessionClaimed = true; }
     this.started = true; this._setState(CONNECTION_STATES.CONNECTING);
     try {
       this.sessionInspection = await inspectSessionDir(this.sessionDir);
       assertSessionStartable(this.sessionInspection);
       const baileys = this.baileys || require('@whiskeysockets/baileys');
       const auth = await baileys.useMultiFileAuthState(this.sessionDir);
-      this.saveCreds = auth.saveCreds;
-      this.authState = auth.state;
+      this.saveCreds = auth.saveCreds; this.authState = auth.state;
       this.authInspection = classifyCreds(this.authState?.creds);
       assertSessionStartable(this.authInspection);
-      if (this.sessionInspection.state !== this.authInspection.state) {
-        throw new Error('WhatsApp session changed during startup; refusing to continue.');
-      }
+      if (this.sessionInspection.state !== this.authInspection.state) throw new Error('WhatsApp session changed during startup; refusing to continue.');
       this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
       this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
@@ -70,21 +64,14 @@ class WhatsAppAdapter {
   async _reconnect() {
     if (!this.started) return;
     const baileys = this.baileys || require('@whiskeysockets/baileys');
-
-    // Revalidate both persisted and Baileys-loaded credentials before every replacement socket.
     const sessionInspection = await inspectSessionDir(this.sessionDir);
     assertSessionStartable(sessionInspection);
     const auth = await baileys.useMultiFileAuthState(this.sessionDir);
     const authInspection = classifyCreds(auth.state?.creds);
     assertSessionStartable(authInspection);
-    if (sessionInspection.state !== authInspection.state) {
-      throw new Error('WhatsApp session changed during reconnect; refusing to continue.');
-    }
-
-    this.sessionInspection = sessionInspection;
-    this.authInspection = authInspection;
-    this.saveCreds = auth.saveCreds;
-    this.authState = auth.state;
+    if (sessionInspection.state !== authInspection.state) throw new Error('WhatsApp session changed during reconnect; refusing to continue.');
+    this.sessionInspection = sessionInspection; this.authInspection = authInspection;
+    this.saveCreds = auth.saveCreds; this.authState = auth.state;
     this._detachListeners();
     try { await this.socket?.end?.(new Error('Reconnecting WhatsApp socket')); } catch {}
     this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
@@ -101,6 +88,25 @@ class WhatsAppAdapter {
     if (typeof this.socket.requestPairingCode !== 'function') throw new Error('The active WhatsApp socket does not support pairing codes.');
     return this.socket.requestPairingCode(digits);
   }
+  async _processWithLedger({ messageId, customerId, text }) {
+    const record = await this.deliveryLedger.begin({ employeeId: this.employee.id, messageId, customerId, inboundText: text });
+    if (record.status === 'COMPLETED' || record.status === 'SEND_UNCERTAIN') return true;
+    if (record.status === 'SENT_PENDING_SAVE') { await this.deliveryLedger.complete(this.employee.id, messageId); return true; }
+    let reply = record.replyText;
+    if (record.status === 'PROCESSING') {
+      if (!this.groqClient || typeof this.groqClient.complete !== 'function') throw new Error('Groq client is not configured.');
+      reply = await this.groqClient.complete({ employeeId: this.employee.id, customerId, text, systemPrompt: this.employee.config?.instructions?.systemPrompt });
+      if (typeof reply !== 'string' || !reply.trim()) return false;
+      await this.deliveryLedger.saveReply(this.employee.id, messageId, reply);
+    }
+    if (typeof reply !== 'string' || !reply.trim()) throw new Error('Delivery ledger has no saved reply for a sendable message.');
+    // Persist uncertainty BEFORE calling WhatsApp: a timeout or process crash must never trigger an automatic duplicate send.
+    await this.deliveryLedger.markSendUncertain(this.employee.id, messageId);
+    await this.socket.sendMessage(customerId, { text: reply });
+    await this.deliveryLedger.markSentPendingSave(this.employee.id, messageId);
+    await this.deliveryLedger.complete(this.employee.id, messageId);
+    return true;
+  }
   async _handleMessage(message) {
     if (!message?.message || message?.key?.fromMe) return false;
     const customerId = message?.key?.remoteJid;
@@ -108,26 +114,30 @@ class WhatsAppAdapter {
     const text = message.message.conversation || message.message.extendedTextMessage?.text;
     if (typeof text !== 'string' || !text.trim()) return false;
     const id = message?.key?.id;
-    if (id) {
-      const dedupeKey = `${this.employee.id}:${id}`;
+    if (this.deliveryLedger && (typeof id !== 'string' || !id.trim())) {
+      this.logger?.warn?.('Skipping WhatsApp message without a stable message ID; durable delivery cannot be guaranteed.');
+      return false;
+    }
+    if (!this.deliveryLedger && id) {
+      const dedupeKey = this.employee.id + ':' + id;
       if (this.seenMessageKeys.has(dedupeKey)) return true;
       this.seenMessageKeys.add(dedupeKey);
       if (this.seenMessageKeys.size > 5000) this.seenMessageKeys.delete(this.seenMessageKeys.values().next().value);
     }
-    if (!this.groqClient || typeof this.groqClient.complete !== 'function') throw new Error('Groq client is not configured.');
     const previous = this.customerQueues.get(customerId) || Promise.resolve();
     const task = previous.catch(() => {}).then(async () => {
+      if (this.deliveryLedger) return this._processWithLedger({ messageId: id, customerId, text });
+      if (!this.groqClient || typeof this.groqClient.complete !== 'function') throw new Error('Groq client is not configured.');
       const reply = await this.groqClient.complete({ employeeId: this.employee.id, customerId, text, systemPrompt: this.employee.config?.instructions?.systemPrompt });
       if (typeof reply === 'string' && reply.trim()) await this.socket.sendMessage(customerId, { text: reply });
+      return true;
     });
     this.customerQueues.set(customerId, task);
-    try { await task; } finally { if (this.customerQueues.get(customerId) === task) this.customerQueues.delete(customerId); }
-    return true;
+    try { return await task; } finally { if (this.customerQueues.get(customerId) === task) this.customerQueues.delete(customerId); }
   }
   _clearReconnectTimer() { if (this.reconnectTimer !== null) { this.timers.clearTimeout(this.reconnectTimer); this.reconnectTimer = null; } }
   async stop() {
-    this.started = false; this._clearReconnectTimer();
-    this._detachListeners();
+    this.started = false; this._clearReconnectTimer(); this._detachListeners();
     try { await this.socket?.end?.(); } catch (error) { this.logger?.warn?.('WhatsApp socket close failed:', error.message); }
     this.socket = null; this._setState(CONNECTION_STATES.STOPPED); releaseSession(this.employee.id, this.sessionDir); this.sessionClaimed = false;
     return { state: this.connectionState };
