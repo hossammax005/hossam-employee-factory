@@ -16,13 +16,18 @@ const {
 const fresh = () => ({ registered: false });
 const incomplete = () => ({ registered: false, me: { id: '15550000001@s.whatsapp.net' } });
 const bytes = () => ({ type: 'Buffer', data: [0, 1, 2] });
-const validAccount = () => ({
-  details: bytes(),
-  accountSignatureKey: bytes(),
-  accountSignature: bytes(),
-  deviceSignature: bytes()
+const base64Bytes = () => ({ type: 'Buffer', data: Buffer.from([0, 1, 2]).toString('base64') });
+const validAccount = (bufferFactory = bytes) => ({
+  details: bufferFactory(),
+  accountSignatureKey: bufferFactory(),
+  accountSignature: bufferFactory(),
+  deviceSignature: bufferFactory()
 });
-const recorded = () => ({ registered: false, me: { id: '15550000001@s.whatsapp.net' }, account: validAccount() });
+const recorded = (bufferFactory = bytes) => ({
+  registered: false,
+  me: { id: '15550000001@s.whatsapp.net' },
+  account: validAccount(bufferFactory)
+});
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hossam-session-'));
@@ -37,18 +42,25 @@ test('classifies me without account as INCOMPLETE regardless of registered=false
   assert.deepEqual(classifyCreds(incomplete()), { state: S.INCOMPLETE, reason: 'ME_WITHOUT_ACCOUNT' });
 });
 
-test('classifies me plus account as PAIRING_RECORDED even when registered=false', () => {
+test('classifies me plus account as PAIRING_RECORDED with array-backed Buffer data', () => {
   assert.deepEqual(classifyCreds(recorded()), { state: S.PAIRING_RECORDED, reason: 'ACCOUNT_RECORDED' });
 });
 
-test('rejects empty or incomplete Baileys account identity fields', () => {
+test('classifies Baileys 6.7.24 Base64 BufferJSON credentials as PAIRING_RECORDED', () => {
+  assert.deepEqual(classifyCreds(recorded(base64Bytes)), { state: S.PAIRING_RECORDED, reason: 'ACCOUNT_RECORDED' });
+});
+
+test('rejects empty, malformed, or incomplete Baileys account identity fields', () => {
   const me = { id: '15550000001@s.whatsapp.net' };
   const valid = validAccount();
   for (const account of [
     {},
     { details: bytes() },
     { ...valid, deviceSignature: { type: 'Buffer', data: [] } },
-    { ...valid, accountSignature: { type: 'Buffer', data: 'AAEC' } }
+    { ...valid, accountSignature: { type: 'Buffer', data: '' } },
+    { ...valid, accountSignature: { type: 'Buffer', data: 'AAE=' } },
+    { ...valid, accountSignature: { type: 'Buffer', data: 'AA?=' } },
+    { ...valid, accountSignature: { type: 'Buffer', data: 'not-base64' } }
   ]) {
     assert.equal(classifyCreds({ registered: false, me, account }).state, S.CORRUPT_OR_UNKNOWN);
   }
@@ -72,6 +84,12 @@ test('reads only creds.json and detects incomplete auth without modifying it', (
   const result = await inspectSessionDir(dir);
   assert.deepEqual(result, { state: S.INCOMPLETE, reason: 'ME_WITHOUT_ACCOUNT' });
   assert.equal(await fs.readFile(file, 'utf8'), before);
+}));
+
+test('reads Baileys Base64 BufferJSON credentials from creds.json as a recorded pairing', () => withTempDir(async dir => {
+  const file = path.join(dir, 'creds.json');
+  await fs.writeFile(file, JSON.stringify(recorded(base64Bytes)));
+  assert.deepEqual(await inspectSessionDir(dir), { state: S.PAIRING_RECORDED, reason: 'ACCOUNT_RECORDED' });
 }));
 
 test('unknown files without creds.json are never treated as a fresh session', () => withTempDir(async dir => {
