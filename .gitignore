@@ -9,3 +9,6 @@ auth_sessions/
 logs/
 *.log
 *.tmp
+
+# Installed dependencies
+node_modules/
