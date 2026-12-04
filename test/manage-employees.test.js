@@ -7,12 +7,12 @@ const path = require('node:path');
 const { main, buildEmployeeConfig } = require('../scripts/manage-employees');
 
 test('employee config keeps identity, prompt, model, concurrency and sender allowlist separate', () => {
-  const config = buildEmployeeConfig({ name: 'Restaurant Assistant', role: 'Restaurant Support', prompt: 'Answer menu questions.', model: 'openai/gpt-oss-120b', 'max-ai': '1', allowSenders: ['201152783633@s.whatsapp.net'] });
+  const config = buildEmployeeConfig({ name: 'Restaurant Assistant', role: 'Restaurant Support', prompt: 'Answer menu questions.', model: 'openai/gpt-oss-120b', 'max-ai': '1', allowSenders: ['201000000000@s.whatsapp.net'] });
   assert.equal(config.identity.name, 'Restaurant Assistant');
   assert.equal(config.instructions.systemPrompt, 'Answer menu questions.');
   assert.equal(config.groq.model, 'openai/gpt-oss-120b');
   assert.equal(config.limits.maxConcurrentAiRequests, 1);
-  assert.deepEqual(config.messaging.allowedSenders, ['201152783633@s.whatsapp.net']);
+  assert.deepEqual(config.messaging.allowedSenders, ['201000000000@s.whatsapp.net']);
 });
 
 test('create makes a stopped employee and never starts WhatsApp', async () => {
@@ -36,8 +36,8 @@ test('allow-sender adds a validated sender using a versioned config update', asy
   const output = { lines: [], log(value) { this.lines.push(value); } };
   try {
     await main(['create', 'E2', '--name', 'Restaurant Assistant', '--role', 'Restaurant Support', '--prompt', 'Help customers.'], { dataDir, stdout: output });
-    const result = await main(['allow-sender', 'E2', '201152783633@s.whatsapp.net'], { dataDir, stdout: output });
-    assert.deepEqual(result.allowedSenders, ['201152783633@s.whatsapp.net']);
+    const result = await main(['allow-sender', 'E2', '201000000000@s.whatsapp.net'], { dataDir, stdout: output });
+    assert.deepEqual(result.allowedSenders, ['201000000000@s.whatsapp.net']);
     assert.equal(result.configVersion, 2);
     await assert.rejects(() => main(['allow-sender', 'E2', 'not-a-jid'], { dataDir, stdout: output }), /valid direct-chat JID/);
   } finally {
