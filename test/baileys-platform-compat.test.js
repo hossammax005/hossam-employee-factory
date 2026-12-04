@@ -56,8 +56,8 @@ test('the installed pinned Baileys dependency receives the MACOS platform patch'
   const entry = require.resolve('@whiskeysockets/baileys');
   const target = path.join(path.dirname(entry), 'Utils', 'validate-connection.js');
   const source = fs.readFileSync(target, 'utf8');
-  assert.match(source, /UserAgent\\.Platform\\.MACOS/);
-  assert.doesNotMatch(source, /UserAgent\\.Platform\\.WEB/);
+  assert.ok(source.includes('proto.ClientPayload.UserAgent.Platform.MACOS'));
+  assert.equal(source.includes('proto.ClientPayload.UserAgent.Platform.WEB'), false);
 });
 
 test('Baileys platform patch refuses unexpected source instead of guessing', () => {
