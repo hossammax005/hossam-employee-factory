@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { claimSession, releaseSession } = require('./whatsapp-session-owner');
+const { inspectSessionDir, assertSessionStartable, classifyCreds, assertPairingAllowed } = require('./whatsapp-session-state');
 const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTING:'CONNECTING', CONNECTED:'CONNECTED', RECONNECTING:'RECONNECTING', LOGGED_OUT:'LOGGED_OUT', ERROR:'ERROR', STOPPED:'STOPPED' });
 class WhatsAppAdapter {
   constructor({ employee, sessionDir, baileys, groqClient, logger = console, timers = globalThis, reconnectOptions = {} } = {}) {
@@ -9,7 +10,7 @@ class WhatsAppAdapter {
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
-    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
+    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false;
     claimSession(employee.id, this.sessionDir);
     this.sessionClaimed = true;
   }
@@ -24,10 +25,17 @@ class WhatsAppAdapter {
     }
     this.started = true; this._setState(CONNECTION_STATES.CONNECTING);
     try {
+      this.sessionInspection = await inspectSessionDir(this.sessionDir);
+      assertSessionStartable(this.sessionInspection);
       const baileys = this.baileys || require('@whiskeysockets/baileys');
       const auth = await baileys.useMultiFileAuthState(this.sessionDir);
       this.saveCreds = auth.saveCreds;
       this.authState = auth.state;
+      this.authInspection = classifyCreds(this.authState?.creds);
+      assertSessionStartable(this.authInspection);
+      if (this.sessionInspection.state !== this.authInspection.state) {
+        throw new Error('WhatsApp session changed during startup; refusing to continue.');
+      }
       this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
       this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
@@ -62,7 +70,19 @@ class WhatsAppAdapter {
   async _reconnect() {
     if (!this.started) return;
     const baileys = this.baileys || require('@whiskeysockets/baileys');
+
+    // Revalidate both persisted and Baileys-loaded credentials before every replacement socket.
+    const sessionInspection = await inspectSessionDir(this.sessionDir);
+    assertSessionStartable(sessionInspection);
     const auth = await baileys.useMultiFileAuthState(this.sessionDir);
+    const authInspection = classifyCreds(auth.state?.creds);
+    assertSessionStartable(authInspection);
+    if (sessionInspection.state !== authInspection.state) {
+      throw new Error('WhatsApp session changed during reconnect; refusing to continue.');
+    }
+
+    this.sessionInspection = sessionInspection;
+    this.authInspection = authInspection;
     this.saveCreds = auth.saveCreds;
     this.authState = auth.state;
     this._detachListeners();
@@ -75,7 +95,7 @@ class WhatsAppAdapter {
   }
   async requestPairingCode(phoneNumber) {
     if (!this.started || !this.socket) throw new Error('Start the WhatsApp adapter before requesting a pairing code.');
-    if (this.authState?.creds?.registered) throw new Error('This WhatsApp session is already registered; pairing is not allowed.');
+    assertPairingAllowed(this.sessionInspection, this.authState?.creds);
     const digits = String(phoneNumber || '').replace(/\D/g, '');
     if (!/^\d{8,15}$/.test(digits)) throw new TypeError('Provide a valid international phone number with 8-15 digits.');
     if (typeof this.socket.requestPairingCode !== 'function') throw new Error('The active WhatsApp socket does not support pairing codes.');
