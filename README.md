@@ -67,7 +67,7 @@ Creation writes a STOPPED employee record only. It does not connect WhatsApp or 
 Before pairing, add only the intended test/customer sender:
 
 ```sh
-npm run employees -- allow-sender E2 201152783633@s.whatsapp.net
+npm run employees -- allow-sender E2 201XXXXXXXXX@s.whatsapp.net
 ```
 
 Pairing is an explicit operator action for a fresh session:
