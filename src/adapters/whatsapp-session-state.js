@@ -34,6 +34,8 @@ function isValidBase64Bytes(value) {
 
 function isNonEmptyBytes(value) {
   if (value instanceof Uint8Array) return value.length > 0;
+  // protobufjs JSON output stores bytes fields as direct Base64 strings.
+  if (isValidBase64Bytes(value)) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.type !== 'Buffer') return false;
 
   // Baileys 6.7.24 BufferJSON serializes Buffer data as Base64 text.
@@ -47,6 +49,24 @@ function isValidAccount(account) {
   if (!account || typeof account !== 'object' || Array.isArray(account)) return false;
   return ['details', 'accountSignatureKey', 'accountSignature', 'deviceSignature']
     .every(field => isNonEmptyBytes(account[field]));
+}
+
+function restoreAccountBytes(account) {
+  if (!account || typeof account !== 'object' || Array.isArray(account)) {
+    throw new TypeError('WhatsApp account identity must be an object.');
+  }
+  for (const field of ['details', 'accountSignatureKey', 'accountSignature', 'deviceSignature']) {
+    const value = account[field];
+    if (typeof value === 'string') {
+      if (!isValidBase64Bytes(value)) {
+        throw new TypeError(`WhatsApp account identity field ${field} is not valid Base64.`);
+      }
+      // Baileys 6.7.24 persists protobuf byte fields as Base64 strings.
+      // Restore the Uint8Array-compatible representation expected at runtime.
+      account[field] = Buffer.from(value, 'base64');
+    }
+  }
+  return account;
 }
 
 function classifyCreds(creds) {
@@ -163,6 +183,7 @@ module.exports = {
   SESSION_STATES,
   SessionNotStartableError,
   classifyCreds,
+  restoreAccountBytes,
   inspectSessionDir,
   assertSessionStartable,
   assertPairingAllowed

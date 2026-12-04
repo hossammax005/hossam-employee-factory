@@ -32,6 +32,36 @@ function mockBaileys(statusCode) {
 }
 function cleanAdapter(a){SESSION_OWNERS.delete(a.sessionDir);}
 test('fresh WhatsApp sockets advertise the explicit macOS Chrome browser identity', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-macos-browser',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();assert.deepEqual(m.socketOptions[0].browser,['Mac OS','Chrome','14.4.1']);await a.stop();cleanAdapter(a);});
+test('restores direct Base64 account bytes before initial and reconnect socket creation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-protobuf-account-bytes-'));
+  const fields = ['details', 'accountSignatureKey', 'accountSignature', 'deviceSignature'];
+  const account = Object.fromEntries(fields.map(field => [field, Buffer.from([1, 2, 3, 4]).toString('base64')]));
+  const diskCreds = { registered: true, me: { id: '15550000001:2@s.whatsapp.net' }, account };
+  await fs.writeFile(path.join(dir, 'creds.json'), JSON.stringify(diskCreds));
+  const m = mockBaileys();
+  m.baileys.useMultiFileAuthState = async sessionDir => ({
+    state: { creds: structuredClone(diskCreds), dir: sessionDir },
+    saveCreds: async () => {}
+  });
+  const a = new WhatsAppAdapter({ employee: employee(), sessionDir: dir, baileys: m.baileys, groqClient: { complete: async () => 'ok' } });
+  const assertRestored = options => {
+    for (const field of fields) {
+      assert.ok(Buffer.isBuffer(options.auth.creds.account[field]), field);
+      assert.deepEqual(options.auth.creds.account[field], Buffer.from([1, 2, 3, 4]), field);
+    }
+  };
+  try {
+    await a.start();
+    assertRestored(m.socketOptions[0]);
+    await a._reconnect();
+    assertRestored(m.socketOptions[1]);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('adapter initialization and explicit start/stop', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-e1-start',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});assert.equal(a.getConnectionState(),'DISCONNECTED');await a.start();assert.equal(a.getConnectionState(),'CONNECTING');await a.stop();assert.equal(a.getConnectionState(),'STOPPED');cleanAdapter(a);});
 test('employee-specific and isolated session directories', async()=>{const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir: '/tmp/wa-e1',baileys:{}});const b=new WhatsAppAdapter({employee:employee('E2'),sessionDir: '/tmp/wa-e2',baileys:{}});assert.notEqual(a.sessionDir,b.sessionDir);a.stop();b.stop();cleanAdapter(a);cleanAdapter(b);});
 test('prevents duplicate session ownership',()=>{SESSION_OWNERS.clear();const dir='/tmp/unique-session';const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}});assert.throws(()=>new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}}),/already owned/);a.stop();SESSION_OWNERS.clear();});
