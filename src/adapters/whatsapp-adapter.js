@@ -11,7 +11,7 @@ class WhatsAppAdapter {
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.pairingReadyTimeoutMs = Math.max(1000, Number.isInteger(pairingReadyTimeoutMs) ? pairingReadyTimeoutMs : 15000);
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
-    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null;
+    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.pairingHandshakePromise = null; this.cancelPairingHandshakeWait = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null;
     claimSession(employee.id, this.sessionDir);
     this.sessionClaimed = true;
   }
@@ -32,6 +32,7 @@ class WhatsAppAdapter {
       assertSessionStartable(this.authInspection);
       if (this.sessionInspection.state !== this.authInspection.state) throw new Error('WhatsApp session changed during startup; refusing to continue.');
       this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
+      this._observePairingHandshake(this.socket);
       this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
       this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
@@ -80,32 +81,29 @@ class WhatsAppAdapter {
     this.sessionInspection = sessionInspection; this.authInspection = authInspection;
     this.saveCreds = auth.saveCreds; this.authState = auth.state;
     this._detachListeners();
+    this.cancelPairingHandshakeWait?.(new Error('WhatsApp socket replaced during reconnect.'));
     try { await this.socket?.end?.(new Error('Reconnecting WhatsApp socket')); } catch {}
     this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
+    this._observePairingHandshake(this.socket);
     this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
     this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
     this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
     this._setState(CONNECTION_STATES.CONNECTING);
   }
-  async _waitForPairingReadiness(socket) {
-    if (typeof socket.waitForSocketOpen !== 'function') {
-      throw new Error('The active WhatsApp socket cannot confirm transport readiness.');
-    }
+  _observePairingHandshake(socket) {
+    const transport = socket?.ws;
+    this.pairingHandshakePromise = new Promise((resolve, reject) => {
+      if (!transport || typeof transport.once !== 'function') {
+        reject(new Error('The active WhatsApp socket cannot expose its handshake event safely.'));
+        return;
+      }
 
-    const timeoutMs = this.pairingReadyTimeoutMs;
-    const transport = socket.ws;
-    if (!transport || typeof transport.once !== 'function') {
-      throw new Error('The active WhatsApp socket cannot expose its handshake event safely.');
-    }
-
-    await new Promise((resolve, reject) => {
       let settled = false;
-      let timeout;
       const cleanup = () => {
-        if (timeout !== undefined) this.timers.clearTimeout(timeout);
         transport.removeListener?.('frame', onFrame);
         transport.removeListener?.('close', onClose);
         transport.removeListener?.('error', onClose);
+        if (this.cancelPairingHandshakeWait === cancel) this.cancelPairingHandshakeWait = null;
       };
       const finish = error => {
         if (settled) return;
@@ -115,8 +113,8 @@ class WhatsAppAdapter {
         else resolve();
       };
       const onFrame = () => {
-        // Baileys 6.7.24 emits the initial server handshake frame here.
-        // Let Baileys' earlier frame listener finish processing it before pairing.
+        // Baileys 6.7.24 emits the initial server handshake frame on this EventEmitter.
+        // Defer one event-loop turn so Baileys can finish its earlier frame listener.
         setImmediate(() => {
           if (!this.started || this.socket !== socket || this.connectionState !== CONNECTION_STATES.CONNECTING) {
             finish(new Error('WhatsApp connection changed before pairing became ready.'));
@@ -130,27 +128,50 @@ class WhatsAppAdapter {
         });
       };
       const onClose = error => finish(new Error(`WhatsApp connection closed before pairing became ready: ${error?.message || 'connection closed'}`));
-
-      timeout = this.timers.setTimeout(
-        () => finish(new Error(`Timed out waiting for WhatsApp pairing readiness after ${timeoutMs}ms.`)),
-        timeoutMs
-      );
+      const cancel = error => finish(error || new Error('Pairing readiness wait cancelled.'));
+      this.cancelPairingHandshakeWait = cancel;
       transport.once('frame', onFrame);
       transport.once('close', onClose);
       transport.once('error', onClose);
-
-      Promise.resolve()
-        .then(() => socket.waitForSocketOpen())
-        .then(() => {
-          if (transport.isOpen === false) {
-            finish(new Error('WhatsApp transport closed before the handshake began.'));
-          }
-        })
-        .catch(error => finish(new Error(`WhatsApp transport did not open: ${error?.message || 'unknown error'}`)));
     });
+    // A socket can close before the operator asks for a pairing code.
+    // Mark the rejection as handled; requestPairingCode still awaits and reports it.
+    this.pairingHandshakePromise.catch(() => {});
   }
 
-  async requestPairingCode(phoneNumber) {
+  async _waitForPairingReadiness(socket) {
+    if (typeof socket.waitForSocketOpen !== 'function') {
+      throw new Error('The active WhatsApp socket cannot confirm transport readiness.');
+    }
+    if (!this.pairingHandshakePromise) {
+      throw new Error('WhatsApp handshake readiness is unavailable; refusing to request a pairing code.');
+    }
+
+    const timeoutMs = this.pairingReadyTimeoutMs;
+    let timeout;
+    try {
+      await Promise.race([
+        Promise.all([socket.waitForSocketOpen(), this.pairingHandshakePromise]),
+        new Promise((_, reject) => {
+          timeout = this.timers.setTimeout(
+            () => reject(new Error(`Timed out waiting for WhatsApp pairing readiness after ${timeoutMs}ms.`)),
+            timeoutMs
+          );
+        })
+      ]);
+    } finally {
+      if (timeout !== undefined) this.timers.clearTimeout(timeout);
+    }
+
+    if (!this.started || this.socket !== socket || this.connectionState !== CONNECTION_STATES.CONNECTING) {
+      throw new Error('WhatsApp connection is not ready for pairing.');
+    }
+    if (socket.ws?.isOpen === false) {
+      throw new Error('WhatsApp transport is closed; refusing to request a pairing code.');
+    }
+  }
+
+    async requestPairingCode(phoneNumber) {
     if (!this.started || !this.socket) throw new Error('Start the WhatsApp adapter before requesting a pairing code.');
     assertPairingAllowed(this.sessionInspection, this.authState?.creds);
     const digits = String(phoneNumber || '').replace(/\D/g, '');
@@ -241,7 +262,7 @@ class WhatsAppAdapter {
   }
   _clearReconnectTimer() { if (this.reconnectTimer !== null) { this.timers.clearTimeout(this.reconnectTimer); this.reconnectTimer = null; } }
   async stop() {
-    this.started = false; this._clearReconnectTimer(); this._detachListeners();
+    this.started = false; this._clearReconnectTimer(); this.cancelPairingHandshakeWait?.(new Error('WhatsApp adapter stopped before pairing readiness.')); this._detachListeners();
     try { await this.socket?.end?.(); } catch (error) { this.logger?.warn?.('WhatsApp socket close failed:', error.message); }
     this.socket = null; this._setState(CONNECTION_STATES.STOPPED); releaseSession(this.employee.id, this.sessionDir); this.sessionClaimed = false;
     return { state: this.connectionState };
