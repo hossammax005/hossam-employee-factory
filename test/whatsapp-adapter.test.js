@@ -71,6 +71,47 @@ test('reconnect refuses incomplete credentials loaded by Baileys before creating
   }
 });
 
+test('reconnect refuses corrupt persisted credentials before loading auth', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-reconnect-corrupt-disk-'));
+  const credsPath = path.join(dir, 'creds.json');
+  await fs.writeFile(credsPath, JSON.stringify({ registered: false }));
+  const m = mockBaileys();
+  const a = new WhatsAppAdapter({ employee: employee(), sessionDir: dir, baileys: m.baileys, groqClient: { complete: async () => 'ok' } });
+  try {
+    await a.start();
+    await fs.writeFile(credsPath, '{bad json');
+    await assert.rejects(() => a._reconnect(), /AUTH_STATE_UNKNOWN/);
+    assert.equal(m.authLoads, 1);
+    assert.equal(m.socketCreations, 1);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reconnect refuses corrupt Baileys-loaded account before creating a socket', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-reconnect-corrupt-memory-'));
+  await fs.writeFile(path.join(dir, 'creds.json'), JSON.stringify({ registered: false }));
+  const m = mockBaileys();
+  const a = new WhatsAppAdapter({ employee: employee(), sessionDir: dir, baileys: m.baileys, groqClient: { complete: async () => 'ok' } });
+  try {
+    await a.start();
+    m.setCreds({
+      registered: false,
+      me: { id: '15550000001@s.whatsapp.net' },
+      account: {}
+    });
+    await assert.rejects(() => a._reconnect(), /AUTH_STATE_UNKNOWN/);
+    assert.equal(m.authLoads, 2);
+    assert.equal(m.socketCreations, 1);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('transient disconnection bounded reconnect and stop cleanup',async()=>{let count=0;const timers={setTimeout(fn,ms){count++;return setTimeout(fn,0);},clearTimeout(t){clearTimeout(t);}};const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-reconnect',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},timers,reconnectOptions:{maxReconnectAttempts:2,baseReconnectDelayMs:1}});await a.start();m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:500}}}});assert.equal(a.getConnectionState(),'RECONNECTING');m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:500}}}});await a.stop();assert.equal(a.getConnectionState(),'STOPPED');assert.equal(m.handlers.get('connection.update').size,0);cleanAdapter(a);});
 test('logout and authentication failure do not schedule reconnect',async()=>{const m=mockBaileys();let timers=0;const timersObj={setTimeout(){timers++;return 1;},clearTimeout(){}};const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-auth',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},timers:timersObj});await a.start();m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:401}}}});assert.equal(a.getConnectionState(),'LOGGED_OUT');assert.equal(timers,0);await a.stop();cleanAdapter(a);});
 test('duplicate, group, unsupported, and direct text handling',async()=>{const m=mockBaileys();let sent=0,replies=0;const groq={complete:async()=>{replies++;return 'reply';}};const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-messages',baileys:m.baileys,groqClient:groq});m.sock.sendMessage=async()=>{sent++;};await a.start();const base={key:{fromMe:false,remoteJid:'123@s.whatsapp.net',id:'m1'}};assert.equal(await a._handleMessage(base),false);assert.equal(await a._handleMessage({...base,message:{conversation:'hello'}}),true);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'m2'},message:{conversation:'hello again'}}),true);assert.equal(await a._handleMessage({...base,message:{conversation:'hello'}}),true);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'g',remoteJid:'111@g.us'},message:{conversation:'group'}}),false);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'u'},message:{image:{}}}),false);assert.equal(sent,2);assert.equal(replies,2);await a.stop();cleanAdapter(a);});
