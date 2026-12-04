@@ -63,3 +63,21 @@ test('adapter never resumes SEND_UNCERTAIN records after WhatsApp reconnects',as
     assert.equal((await f.ledger.get('E1','wamid-resume-uncertain')).status,DELIVERY_STATES.SEND_UNCERTAIN);
   }finally{await f.cleanup();}
 });
+
+test('adapter does not cross the send boundary if stopped while AI is generating a reply',async()=>{
+  let announceStarted,releaseReply;
+  const started=new Promise(resolve=>{announceStarted=resolve;});
+  const replyGate=new Promise(resolve=>{releaseReply=resolve;});
+  const f=await fixture(async()=>({key:{id:'outbound'}}),async()=>{announceStarted();await replyGate;return 'Saved reply';});
+  try{
+    await f.adapter.start();
+    f.mock.emit('connection.update',{connection:'open'});
+    const handling=f.adapter._handleMessage(inbound);
+    await started;
+    await f.adapter.stop();
+    releaseReply();
+    assert.equal(await handling,false);
+    assert.equal(f.sends,0);
+    assert.equal((await f.ledger.get('E1','wamid-test-1')).status,DELIVERY_STATES.REPLY_READY);
+  }finally{await f.cleanup();}
+});
