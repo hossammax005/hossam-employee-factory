@@ -39,13 +39,15 @@ async function withSessionDir(creds,fn){
 
 test('pairing code is requested only by an explicit operator call after transport and handshake readiness',async()=>{
   const m=setup();
-  const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/e1-pairing-explicit',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});
+  const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/e1-pairing-explicit',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},pairingHandshakeGraceMs:30});
   await a.start();
   assert.equal(m.calls,0);
   const pending=a.requestPairingCode('+20 128 125 5684');
   await new Promise(setImmediate);
   assert.equal(m.calls,0,'pairing must wait for the server handshake frame');
   m.transport.emit('frame',Buffer.from('handshake'));
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(m.calls,0,'pairing must allow the asynchronous Noise handshake to settle');
   assert.equal(await pending,'PAIR-201281255684');
   assert.equal(m.calls,1);
   await cleanup(a);
