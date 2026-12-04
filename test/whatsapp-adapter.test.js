@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const os = require('node:os');
+const fs = require('node:fs/promises');
 const { WhatsAppAdapter, CONNECTION_STATES } = require('../src/adapters/whatsapp-adapter');
 const { GroqClient } = require('../src/adapters/groq-client');
 const { claimSession, releaseSession, SESSION_OWNERS } = require('../src/adapters/whatsapp-session-owner');
@@ -10,13 +11,66 @@ function employee(id='E1') { return { id, config: { identity:{name:id,role:'Supp
 function mockBaileys(statusCode) {
   const handlers = new Map();
   const sock = { ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);},removeListener(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage:async()=>({}) };
-  return { baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}}, sock, handlers, emit(n,p){for(const h of handlers.get(n)||[])h(p);}, statusCode };
+  let creds = { registered: false };
+  let socketCreations = 0;
+  let authLoads = 0;
+  return {
+    baileys:{
+      useMultiFileAuthState:async dir=>{authLoads++;return{state:{creds,dir},saveCreds:()=>{}};},
+      makeWASocket:()=>{socketCreations++;return sock;},
+      DisconnectReason:{loggedOut:401}
+    },
+    sock, handlers,
+    emit(n,p){for(const h of handlers.get(n)||[])h(p);},
+    setCreds(value){creds=value;},
+    get socketCreations(){return socketCreations;},
+    get authLoads(){return authLoads;},
+    statusCode
+  };
 }
 function cleanAdapter(a){SESSION_OWNERS.delete(a.sessionDir);}
 test('adapter initialization and explicit start/stop', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-e1-start',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});assert.equal(a.getConnectionState(),'DISCONNECTED');await a.start();assert.equal(a.getConnectionState(),'CONNECTING');await a.stop();assert.equal(a.getConnectionState(),'STOPPED');cleanAdapter(a);});
 test('employee-specific and isolated session directories', async()=>{const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir: '/tmp/wa-e1',baileys:{}});const b=new WhatsAppAdapter({employee:employee('E2'),sessionDir: '/tmp/wa-e2',baileys:{}});assert.notEqual(a.sessionDir,b.sessionDir);a.stop();b.stop();cleanAdapter(a);cleanAdapter(b);});
 test('prevents duplicate session ownership',()=>{SESSION_OWNERS.clear();const dir='/tmp/unique-session';const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}});assert.throws(()=>new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}}),/already owned/);a.stop();SESSION_OWNERS.clear();});
 test('connection state transitions and logout',async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-state',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();m.emit('connection.update',{connection:'open'});assert.equal(a.getConnectionState(),'CONNECTED');m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:401}}}});assert.equal(a.getConnectionState(),'LOGGED_OUT');await a.stop();cleanAdapter(a);});
+test('reconnect refuses incomplete credentials found on disk before loading auth', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-reconnect-disk-'));
+  const credsPath = path.join(dir, 'creds.json');
+  await fs.writeFile(credsPath, JSON.stringify({ registered: false }));
+  const m = mockBaileys();
+  const a = new WhatsAppAdapter({ employee: employee(), sessionDir: dir, baileys: m.baileys, groqClient: { complete: async () => 'ok' } });
+  try {
+    await a.start();
+    assert.equal(m.socketCreations, 1);
+    await fs.writeFile(credsPath, JSON.stringify({ registered: false, me: { id: '15550000001@s.whatsapp.net' } }));
+    await assert.rejects(() => a._reconnect(), /AUTH_STATE_INCOMPLETE/);
+    assert.equal(m.authLoads, 1);
+    assert.equal(m.socketCreations, 1);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reconnect refuses incomplete credentials loaded by Baileys before creating a socket', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-reconnect-memory-'));
+  await fs.writeFile(path.join(dir, 'creds.json'), JSON.stringify({ registered: false }));
+  const m = mockBaileys();
+  const a = new WhatsAppAdapter({ employee: employee(), sessionDir: dir, baileys: m.baileys, groqClient: { complete: async () => 'ok' } });
+  try {
+    await a.start();
+    m.setCreds({ registered: false, me: { id: '15550000001@s.whatsapp.net' } });
+    await assert.rejects(() => a._reconnect(), /AUTH_STATE_INCOMPLETE/);
+    assert.equal(m.authLoads, 2);
+    assert.equal(m.socketCreations, 1);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('transient disconnection bounded reconnect and stop cleanup',async()=>{let count=0;const timers={setTimeout(fn,ms){count++;return setTimeout(fn,0);},clearTimeout(t){clearTimeout(t);}};const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-reconnect',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},timers,reconnectOptions:{maxReconnectAttempts:2,baseReconnectDelayMs:1}});await a.start();m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:500}}}});assert.equal(a.getConnectionState(),'RECONNECTING');m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:500}}}});await a.stop();assert.equal(a.getConnectionState(),'STOPPED');assert.equal(m.handlers.get('connection.update').size,0);cleanAdapter(a);});
 test('logout and authentication failure do not schedule reconnect',async()=>{const m=mockBaileys();let timers=0;const timersObj={setTimeout(){timers++;return 1;},clearTimeout(){}};const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-auth',baileys:m.baileys,groqClient:{complete:async()=> 'ok'},timers:timersObj});await a.start();m.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:401}}}});assert.equal(a.getConnectionState(),'LOGGED_OUT');assert.equal(timers,0);await a.stop();cleanAdapter(a);});
 test('duplicate, group, unsupported, and direct text handling',async()=>{const m=mockBaileys();let sent=0,replies=0;const groq={complete:async()=>{replies++;return 'reply';}};const a=new WhatsAppAdapter({employee:employee(),sessionDir:'/tmp/wa-messages',baileys:m.baileys,groqClient:groq});m.sock.sendMessage=async()=>{sent++;};await a.start();const base={key:{fromMe:false,remoteJid:'123@s.whatsapp.net',id:'m1'}};assert.equal(await a._handleMessage(base),false);assert.equal(await a._handleMessage({...base,message:{conversation:'hello'}}),true);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'m2'},message:{conversation:'hello again'}}),true);assert.equal(await a._handleMessage({...base,message:{conversation:'hello'}}),true);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'g',remoteJid:'111@g.us'},message:{conversation:'group'}}),false);assert.equal(await a._handleMessage({...base,key:{...base.key,id:'u'},message:{image:{}}}),false);assert.equal(sent,2);assert.equal(replies,2);await a.stop();cleanAdapter(a);});
