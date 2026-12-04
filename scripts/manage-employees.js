@@ -5,14 +5,10 @@ const { EmployeeRepository } = require('../src/employees/employee-repository');
 const { createLifecycle } = require('../index');
 
 function parseOptions(args) {
-  const result = { positional: [], allowSenders: [] };
+  const result = { positional: [] };
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
-    if (token === '--allow-sender') {
-      const value = args[++i];
-      if (!value) throw new Error('--allow-sender requires a WhatsApp JID.');
-      result.allowSenders.push(value);
-    } else if (token.startsWith('--')) {
+    if (token.startsWith('--')) {
       const value = args[++i];
       if (!value) throw new Error(token + ' requires a value.');
       const key = token.slice(2);
@@ -35,17 +31,15 @@ function buildEmployeeConfig(options) {
     identity: { name: options.name.trim(), role: options.role.trim() },
     instructions: { systemPrompt: options.prompt.trim() },
     groq: { model: options.model?.trim() || process.env.GROQ_MODEL || 'openai/gpt-oss-120b' },
-    limits: { maxConcurrentAiRequests },
-    messaging: { allowedSenders: options.allowSenders }
+    limits: { maxConcurrentAiRequests }
   };
 }
 
 function usage() {
   return [
     'Usage:',
-    '  npm run employees -- create <id> --name "Name" --role "Role" --prompt "Instructions" [--model MODEL] [--max-ai 1|2] [--allow-sender 201...@s.whatsapp.net]',
+    '  npm run employees -- create <id> --name "Name" --role "Role" --prompt "Instructions" [--model MODEL] [--max-ai 1|2]',
     '  npm run employees -- list',
-    '  npm run employees -- allow-sender <id> <phone@s.whatsapp.net>',
     '  npm run employees -- pair <id> <phone-to-pair>',
     '  npm run employees -- run <id> [id...]',
     '',
@@ -89,23 +83,11 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
     return result;
   }
 
-  if (command === 'allow-sender') {
-    const [id, jid] = rest;
-    if (!id || !/^\d{8,15}@s\.whatsapp\.net$/.test(jid || '')) throw new Error('allow-sender requires <id> and a valid direct-chat JID.');
-    const employee = await service.getEmployee(id);
-    const current = employee.config.messaging?.allowedSenders || [];
-    const allowedSenders = [...new Set([...current, jid])];
-    const updated = await service.saveConfiguration(id, { ...employee.config, messaging: { ...employee.config.messaging, allowedSenders } }, { reason: 'ALLOW_SENDER_ADDED', expectedVersion: employee.currentConfigVersion });
-    const result = { result: 'SENDER_ALLOWED', id, allowedSenders: updated.config.messaging.allowedSenders, configVersion: updated.currentConfigVersion };
-    (dependencies.stdout || console).log(JSON.stringify(result, null, 2));
-    return result;
-  }
-
   if (command === 'pair' || command === 'run') {
     const ids = command === 'pair' ? [rest[0]] : rest;
     const phone = command === 'pair' ? rest[1] : null;
     if (!ids.length || ids.some(id => !id)) throw new Error(command + ' requires an employee id.');
-    if (command === 'pair' && (!phone || !/^\+?\d{8,15}$/.test(phone))) throw new Error('pair requires an international phone number with 8-15 digits.');
+    if (command === 'pair' && (!phone || !/^\\+?\\d{8,15}$/.test(phone))) throw new Error('pair requires an international phone number with 8-15 digits.');
     const { lifecycle, repository } = await createLifecycle({ dataDir, baileys: dependencies.baileys, axios: dependencies.axios, logger });
     await lifecycle.recoverInterrupted();
     const started = [];
