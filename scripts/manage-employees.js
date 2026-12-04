@@ -87,7 +87,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
     const ids = command === 'pair' ? [rest[0]] : rest;
     const phone = command === 'pair' ? rest[1] : null;
     if (!ids.length || ids.some(id => !id)) throw new Error(command + ' requires an employee id.');
-    if (command === 'pair' && (!phone || !/^\\+?\\d{8,15}$/.test(phone))) throw new Error('pair requires an international phone number with 8-15 digits.');
+    if (command === 'pair' && (!phone || !/^\+?\d{8,15}$/.test(phone))) throw new Error('pair requires an international phone number with 8-15 digits.');
     const { lifecycle, repository } = await createLifecycle({ dataDir, baileys: dependencies.baileys, axios: dependencies.axios, logger });
     await lifecycle.recoverInterrupted();
     const started = [];
