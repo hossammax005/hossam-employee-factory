@@ -29,8 +29,8 @@ test('Baileys 6.7.24 WEB platform is patched to MACOS exactly once', () => {
     const first = ensureBaileysMacOSPlatform({ packageEntryPath: f.entry });
     assert.deepEqual(first, { patched: true, platform: 'MACOS', version: '6.7.24' });
     const source = fs.readFileSync(f.target, 'utf8');
-    assert.match(source, /UserAgent\.Platform\.MACOS/);
-    assert.doesNotMatch(source, /UserAgent\.Platform\.WEB/);
+  assert.ok(source.includes('proto.ClientPayload.UserAgent.Platform.MACOS'));
+  assert.equal(source.includes('proto.ClientPayload.UserAgent.Platform.WEB'), false);
     const second = ensureBaileysMacOSPlatform({ packageEntryPath: f.entry });
     assert.deepEqual(second, { patched: false, platform: 'MACOS', version: '6.7.24' });
   } finally {
