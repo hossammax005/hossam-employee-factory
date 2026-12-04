@@ -4,12 +4,13 @@ const { claimSession, releaseSession } = require('./whatsapp-session-owner');
 const { inspectSessionDir, assertSessionStartable, classifyCreds, assertPairingAllowed } = require('./whatsapp-session-state');
 const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTING:'CONNECTING', CONNECTED:'CONNECTED', RECONNECTING:'RECONNECTING', LOGGED_OUT:'LOGGED_OUT', ERROR:'ERROR', STOPPED:'STOPPED' });
 class WhatsAppAdapter {
-  constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {}, pairingReadyTimeoutMs = 15000 } = {}) {
+  constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {}, pairingReadyTimeoutMs = 15000, pairingHandshakeGraceMs = 500 } = {}) {
     if (!employee?.id) throw new TypeError('WhatsAppAdapter requires an employee with an id.');
     this.employee = employee; this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.deliveryLedger = deliveryLedger; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.pairingReadyTimeoutMs = Math.max(1000, Number.isInteger(pairingReadyTimeoutMs) ? pairingReadyTimeoutMs : 15000);
+    this.pairingHandshakeGraceMs = Math.max(0, Math.min(5000, Number.isInteger(pairingHandshakeGraceMs) ? pairingHandshakeGraceMs : 500));
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
     this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.pairingHandshakePromise = null; this.cancelPairingHandshakeWait = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null;
     claimSession(employee.id, this.sessionDir);
@@ -99,7 +100,9 @@ class WhatsAppAdapter {
       }
 
       let settled = false;
+      let graceTimer;
       const cleanup = () => {
+        if (graceTimer !== undefined) this.timers.clearTimeout(graceTimer);
         transport.removeListener?.('frame', onFrame);
         transport.removeListener?.('close', onClose);
         transport.removeListener?.('error', onClose);
@@ -114,7 +117,7 @@ class WhatsAppAdapter {
       };
       const onFrame = () => {
         // Baileys 6.7.24 emits the initial server handshake frame on this EventEmitter.
-        // Defer one event-loop turn so Baileys can finish its earlier frame listener.
+        // Defer its own frame processing, then allow the async Noise handshake to settle.
         setImmediate(() => {
           if (!this.started || this.socket !== socket || this.connectionState !== CONNECTION_STATES.CONNECTING) {
             finish(new Error('WhatsApp connection changed before pairing became ready.'));
@@ -124,7 +127,13 @@ class WhatsAppAdapter {
             finish(new Error('WhatsApp transport closed before pairing became ready.'));
             return;
           }
-          finish();
+          graceTimer = this.timers.setTimeout(() => {
+            if (!this.started || this.socket !== socket || this.connectionState !== CONNECTION_STATES.CONNECTING || transport.isOpen === false) {
+              finish(new Error('WhatsApp connection changed during handshake readiness grace period.'));
+              return;
+            }
+            finish();
+          }, this.pairingHandshakeGraceMs);
         });
       };
       const onClose = error => finish(new Error(`WhatsApp connection closed before pairing became ready: ${error?.message || 'connection closed'}`));
@@ -159,6 +168,9 @@ class WhatsAppAdapter {
           );
         })
       ]);
+    } catch (error) {
+      this.cancelPairingHandshakeWait?.(error);
+      throw error;
     } finally {
       if (timeout !== undefined) this.timers.clearTimeout(timeout);
     }
