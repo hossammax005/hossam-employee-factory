@@ -2,7 +2,7 @@
 const path = require('node:path');
 const { ensureBaileysMacOSPlatform } = require('./baileys-platform-compat');
 const { claimSession, releaseSession } = require('./whatsapp-session-owner');
-const { inspectSessionDir, assertSessionStartable, classifyCreds, assertPairingAllowed } = require('./whatsapp-session-state');
+const { inspectSessionDir, assertSessionStartable, classifyCreds, restoreAccountBytes, assertPairingAllowed } = require('./whatsapp-session-state');
 const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTING:'CONNECTING', CONNECTED:'CONNECTED', RECONNECTING:'RECONNECTING', LOGGED_OUT:'LOGGED_OUT', ERROR:'ERROR', STOPPED:'STOPPED' });
 class WhatsAppAdapter {
   constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {}, pairingReadyTimeoutMs = 15000, pairingHandshakeGraceMs = 500 } = {}) {
@@ -44,6 +44,11 @@ class WhatsAppAdapter {
       this.saveCreds = auth.saveCreds; this.authState = auth.state;
       this.authInspection = classifyCreds(this.authState?.creds);
       assertSessionStartable(this.authInspection);
+      if (this.authState?.creds?.account) {
+        restoreAccountBytes(this.authState.creds.account);
+        this.authInspection = classifyCreds(this.authState.creds);
+        assertSessionStartable(this.authInspection);
+      }
       if (this.sessionInspection.state !== this.authInspection.state) throw new Error('WhatsApp session changed during startup; refusing to continue.');
       this.socket = this._createSocket(baileys, auth.state);
       this._observePairingHandshake(this.socket);
@@ -89,8 +94,13 @@ class WhatsAppAdapter {
     const sessionInspection = await inspectSessionDir(this.sessionDir);
     assertSessionStartable(sessionInspection);
     const auth = await baileys.useMultiFileAuthState(this.sessionDir);
-    const authInspection = classifyCreds(auth.state?.creds);
+    let authInspection = classifyCreds(auth.state?.creds);
     assertSessionStartable(authInspection);
+    if (auth.state?.creds?.account) {
+      restoreAccountBytes(auth.state.creds.account);
+      authInspection = classifyCreds(auth.state.creds);
+      assertSessionStartable(authInspection);
+    }
     if (sessionInspection.state !== authInspection.state) throw new Error('WhatsApp session changed during reconnect; refusing to continue.');
     this.sessionInspection = sessionInspection; this.authInspection = authInspection;
     this.saveCreds = auth.saveCreds; this.authState = auth.state;
