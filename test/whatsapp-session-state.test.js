@@ -69,6 +69,6 @@ test('only FRESH and fully recorded sessions may start; pairing is FRESH-only', 
   assert.deepEqual(assertSessionStartable({ state: S.PAIRING_RECORDED }), { mode: 'login' });
   assert.throws(() => assertSessionStartable({ state: S.INCOMPLETE }), /AUTH_STATE_INCOMPLETE/);
   assertPairingAllowed({ state: S.FRESH }, fresh());
-  assert.throws(() => assertPairingAllowed({ state: S.PAIRING_RECORDED }, recorded()), /AUTH_STATE_UNKNOWN/);
+  assert.throws(() => assertPairingAllowed({ state: S.PAIRING_RECORDED }, recorded()), /Pairing is allowed only/);
   assert.throws(() => assertPairingAllowed({ state: S.FRESH }, incomplete()), /AUTH_STATE_INCOMPLETE/);
 });
