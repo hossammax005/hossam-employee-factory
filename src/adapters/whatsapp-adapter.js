@@ -183,7 +183,7 @@ class WhatsAppAdapter {
     }
   }
 
-    async requestPairingCode(phoneNumber) {
+  async requestPairingCode(phoneNumber) {
     if (!this.started || !this.socket) throw new Error('Start the WhatsApp adapter before requesting a pairing code.');
     assertPairingAllowed(this.sessionInspection, this.authState?.creds);
     const digits = String(phoneNumber || '').replace(/\D/g, '');
