@@ -168,3 +168,35 @@ test('messages without WhatsApp IDs are not deduplicated by identical text', asy
   assert.equal(replies,2);assert.equal(sent,2);
   await a.stop();cleanAdapter(a);
 });
+
+
+test('connection close logs a safe status code and disconnect reason', async () => {
+  const m = mockBaileys();
+  const warnings = [];
+  const logger = { warn: (...args) => warnings.push(args), error() {} };
+  const a = new WhatsAppAdapter({
+    employee: employee(),
+    sessionDir: '/tmp/wa-disconnect-reason',
+    baileys: m.baileys,
+    logger
+  });
+  await a.start();
+  m.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: {
+      error: {
+        message: 'socket closed',
+        output: { statusCode: 503, payload: { message: 'server unavailable' } },
+        data: { reason: 'stream:error' }
+      }
+    }
+  });
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0][1], {
+    statusCode: 503,
+    message: 'socket closed',
+    reason: 'stream:error'
+  });
+  await a.stop();
+  cleanAdapter(a);
+});
