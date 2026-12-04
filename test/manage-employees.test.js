@@ -4,15 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { main, buildEmployeeConfig } = require('../scripts/manage-employees');
+const { main, buildEmployeeConfig, parseOptions, usage } = require('../scripts/manage-employees');
 
-test('employee config keeps identity, prompt, model, concurrency and sender allowlist separate', () => {
-  const config = buildEmployeeConfig({ name: 'Restaurant Assistant', role: 'Restaurant Support', prompt: 'Answer menu questions.', model: 'openai/gpt-oss-120b', 'max-ai': '1', allowSenders: ['201000000000@s.whatsapp.net'] });
+test('employee config keeps identity, prompt, model and concurrency separate without sender restrictions', () => {
+  const config = buildEmployeeConfig({ name: 'Restaurant Assistant', role: 'Restaurant Support', prompt: 'Answer menu questions.', model: 'openai/gpt-oss-120b', 'max-ai': '1' });
   assert.equal(config.identity.name, 'Restaurant Assistant');
   assert.equal(config.instructions.systemPrompt, 'Answer menu questions.');
   assert.equal(config.groq.model, 'openai/gpt-oss-120b');
   assert.equal(config.limits.maxConcurrentAiRequests, 1);
-  assert.deepEqual(config.messaging.allowedSenders, ['201000000000@s.whatsapp.net']);
+  assert.equal(Object.hasOwn(config, 'messaging'), false);
 });
 
 test('create makes a stopped employee and never starts WhatsApp', async () => {
@@ -31,18 +31,10 @@ test('create makes a stopped employee and never starts WhatsApp', async () => {
   }
 });
 
-test('allow-sender adds a validated sender using a versioned config update', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hx-e2-allow-'));
-  const output = { lines: [], log(value) { this.lines.push(value); } };
-  try {
-    await main(['create', 'E2', '--name', 'Restaurant Assistant', '--role', 'Restaurant Support', '--prompt', 'Help customers.'], { dataDir, stdout: output });
-    const result = await main(['allow-sender', 'E2', '201000000000@s.whatsapp.net'], { dataDir, stdout: output });
-    assert.deepEqual(result.allowedSenders, ['201000000000@s.whatsapp.net']);
-    assert.equal(result.configVersion, 2);
-    await assert.rejects(() => main(['allow-sender', 'E2', 'not-a-jid'], { dataDir, stdout: output }), /valid direct-chat JID/);
-  } finally {
-    await fs.rm(dataDir, { recursive: true, force: true });
-  }
+test('sender allowlist options and commands are not part of the employee manager', () => {
+  assert.throws(() => parseOptions(['E2', '--allow-sender', '201000000000@s.whatsapp.net']), /Unknown option/);
+  assert.match(usage(), /create <id>/);
+  assert.doesNotMatch(usage(), /allow-sender/);
 });
 
 test('invalid max AI concurrency is rejected', () => {
