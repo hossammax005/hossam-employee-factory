@@ -1,0 +1,144 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const SESSION_STATES = Object.freeze({
+  FRESH: 'FRESH',
+  INCOMPLETE: 'INCOMPLETE',
+  PAIRING_RECORDED: 'PAIRING_RECORDED',
+  CORRUPT_OR_UNKNOWN: 'CORRUPT_OR_UNKNOWN'
+});
+
+const MAX_CREDS_BYTES = 5 * 1024 * 1024;
+
+class SessionNotStartableError extends Error {
+  constructor(state, reason) {
+    const code = state === SESSION_STATES.INCOMPLETE
+      ? 'AUTH_STATE_INCOMPLETE'
+      : 'AUTH_STATE_UNKNOWN';
+    super(`WhatsApp session is not safe to start: ${code} (${reason}).`);
+    this.name = 'SessionNotStartableError';
+    this.code = code;
+    this.state = state;
+    this.reason = reason;
+  }
+}
+
+function classifyCreds(creds) {
+  if (!creds || typeof creds !== 'object' || Array.isArray(creds)) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_NOT_OBJECT' };
+  }
+
+  const hasMe = creds.me !== undefined && creds.me !== null;
+  const hasAccount = creds.account !== undefined && creds.account !== null;
+
+  if (hasMe && (!creds.me || typeof creds.me !== 'object' || Array.isArray(creds.me) ||
+      typeof creds.me.id !== 'string' || !creds.me.id)) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'ME_INVALID' };
+  }
+  if (hasAccount && (typeof creds.account !== 'object' || Array.isArray(creds.account))) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'ACCOUNT_INVALID' };
+  }
+  if (hasAccount && !hasMe) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'ACCOUNT_WITHOUT_ME' };
+  }
+  if (hasMe && !hasAccount) {
+    return { state: SESSION_STATES.INCOMPLETE, reason: 'ME_WITHOUT_ACCOUNT' };
+  }
+  if (hasMe && hasAccount) {
+    return { state: SESSION_STATES.PAIRING_RECORDED, reason: 'ACCOUNT_RECORDED' };
+  }
+  if (creds.registered === true) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'REGISTERED_WITHOUT_ME' };
+  }
+  return { state: SESSION_STATES.FRESH, reason: 'NO_PAIRING_DATA' };
+}
+
+async function inspectSessionDir(sessionDir, { fsApi = fs, maxBytes = MAX_CREDS_BYTES } = {}) {
+  if (typeof sessionDir !== 'string' || !sessionDir) {
+    throw new TypeError('sessionDir must be a non-empty string.');
+  }
+
+  let directory;
+  try {
+    directory = await fsApi.stat(sessionDir);
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { state: SESSION_STATES.FRESH, reason: 'NO_SESSION_DIR' };
+    }
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'SESSION_DIR_UNREADABLE' };
+  }
+  if (!directory.isDirectory()) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'NOT_A_DIRECTORY' };
+  }
+
+  const credsPath = path.join(sessionDir, 'creds.json');
+  let credsFile;
+  try {
+    credsFile = await fsApi.stat(credsPath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_UNREADABLE' };
+    }
+    try {
+      const entries = await fsApi.readdir(sessionDir);
+      return entries.length === 0
+        ? { state: SESSION_STATES.FRESH, reason: 'EMPTY_SESSION_DIR' }
+        : { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_MISSING_WITH_FILES' };
+    } catch {
+      return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'SESSION_DIR_UNREADABLE' };
+    }
+  }
+
+  if (!credsFile.isFile()) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_NOT_A_FILE' };
+  }
+  if (credsFile.size > maxBytes) {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_TOO_LARGE' };
+  }
+
+  let raw;
+  try {
+    raw = await fsApi.readFile(credsPath, 'utf8');
+  } catch {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_UNREADABLE' };
+  }
+
+  let creds;
+  try {
+    creds = JSON.parse(raw);
+  } catch {
+    return { state: SESSION_STATES.CORRUPT_OR_UNKNOWN, reason: 'CREDS_INVALID_JSON' };
+  }
+  return classifyCreds(creds);
+}
+
+function assertSessionStartable(inspection) {
+  if (inspection?.state === SESSION_STATES.FRESH) return { mode: 'pair' };
+  if (inspection?.state === SESSION_STATES.PAIRING_RECORDED) return { mode: 'login' };
+  if (inspection?.state === SESSION_STATES.INCOMPLETE ||
+      inspection?.state === SESSION_STATES.CORRUPT_OR_UNKNOWN) {
+    throw new SessionNotStartableError(inspection.state, inspection.reason || 'UNKNOWN');
+  }
+  throw new TypeError('inspection.state is not a known WhatsApp session state.');
+}
+
+function assertPairingAllowed(inspection, creds) {
+  const inMemory = classifyCreds(creds);
+  if (inspection?.state !== SESSION_STATES.FRESH || inMemory.state !== SESSION_STATES.FRESH) {
+    const state = inspection?.state === SESSION_STATES.FRESH ? inMemory.state : inspection?.state;
+    const reason = inspection?.state === SESSION_STATES.FRESH ? inMemory.reason : inspection?.reason;
+    throw new SessionNotStartableError(state, reason || 'PAIRING_NOT_ALLOWED');
+  }
+  return true;
+}
+
+module.exports = {
+  SESSION_STATES,
+  SessionNotStartableError,
+  classifyCreds,
+  inspectSessionDir,
+  assertSessionStartable,
+  assertPairingAllowed
+};
