@@ -20,13 +20,13 @@ Use Node.js 22.9 or newer. Install runtime dependencies with `npm ci` after crea
 
 The runtime writes one local JSON ledger record per employee and inbound WhatsApp message under `runtime-data/delivery-ledger/<employee-id>/`. WhatsApp message IDs are hashed for filenames; the record retains the inbound text and generated reply locally.
 
-- `PROCESSING`: inbound message recorded; AI reply generation may safely be retried because no send has started.
-- `REPLY_READY`: generated reply persisted before any outbound send.
+- `PROCESSING`: inbound message recorded; AI reply generation may safely be retried because no send has started. If the process restarts, this state is resumed after WhatsApp reconnects.
+- `REPLY_READY`: generated reply persisted before any outbound send. The saved reply is sent after WhatsApp reconnects; AI is not called again.
 - `SEND_UNCERTAIN`: persisted immediately before calling WhatsApp. If the process crashes or the send call errors here, the message is **not automatically resent** because WhatsApp may already have accepted it.
 - `SENT_PENDING_SAVE`: The Baileys send call resolved successfully; this is not a WhatsApp read/delivery receipt. Startup recovery can finalize this record without sending again.
 - `COMPLETED`: send and ledger completion both recorded.
 
-Records in `SEND_UNCERTAIN` require operator reconciliation through `DeliveryLedger.resolveUncertain(employeeId, messageId, outcome)`: use `confirmed_sent` only after independently verifying that the message reached the recipient, or `confirmed_not_sent` only after verifying non-delivery. The latter returns the record to `REPLY_READY` so a later inbound redelivery can resume the saved reply. Do not guess.
+Records in `SEND_UNCERTAIN` require operator reconciliation through `DeliveryLedger.resolveUncertain(employeeId, messageId, outcome)`: use `confirmed_sent` only after independently verifying that the message reached the recipient, or `confirmed_not_sent` only after verifying non-delivery. The latter returns the record to `REPLY_READY`; the saved reply is resumed automatically after WhatsApp reconnects. Do not guess.
 
 A stable WhatsApp message ID is required when the durable ledger is enabled. Messages without one are skipped rather than sent without deduplication. Ledger locks are process-local; running two Node processes against the same data directory is not supported.
 
