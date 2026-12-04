@@ -7,7 +7,34 @@ class JsonFileStore {
   resolve(relativePath){const target=path.resolve(this.rootDir,relativePath);if(target!==this.rootDir&&!target.startsWith(this.rootDir+path.sep))throw new Error('Storage path escapes the configured data directory.');return target;}
   async readJson(relativePath){try{return JSON.parse(await fs.readFile(this.resolve(relativePath),'utf8'));}catch(e){if(e.code==='ENOENT')return null;if(e instanceof SyntaxError)throw new Error('Invalid JSON in storage file: '+relativePath,{cause:e});throw e;}}
   async writeJson(relativePath,value){const target=this.resolve(relativePath);await fs.mkdir(path.dirname(target),{recursive:true});const temp=target+'.'+process.pid+'.'+randomUUID()+'.tmp';let h;try{h=await fs.open(temp,'wx',0o600);await h.writeFile(JSON.stringify(value,null,2)+'\n','utf8');await h.sync();await h.close();h=null;await fs.rename(temp,target);await this.syncDirectory(path.dirname(target));}catch(e){if(h)await h.close().catch(()=>{});await fs.rm(temp,{force:true}).catch(()=>{});throw e;}}
-  async writeJsonExclusive(relativePath,value){const target=this.resolve(relativePath);await fs.mkdir(path.dirname(target),{recursive:true});const temp=target+'.'+process.pid+'.'+randomUUID()+'.tmp';let h;try{h=await fs.open(temp,'wx',0o600);await h.writeFile(JSON.stringify(value,null,2)+'\n','utf8');await h.sync();await h.close();h=null;await fs.link(temp,target);await fs.rm(temp,{force:true});await this.syncDirectory(path.dirname(target));}catch(e){if(h)await h.close().catch(()=>{});await fs.rm(temp,{force:true}).catch(()=>{});throw e;}}
+  async writeJsonExclusive(relativePath,value){
+    const target=this.resolve(relativePath);
+    const dir=path.dirname(target);
+    await fs.mkdir(dir,{recursive:true});
+    const temp=target+'.'+process.pid+'.'+randomUUID()+'.tmp';
+    let tempHandle,reservationHandle,reserved=false,published=false;
+    try{
+      tempHandle=await fs.open(temp,'wx',0o600);
+      await tempHandle.writeFile(JSON.stringify(value,null,2)+'\n','utf8');
+      await tempHandle.sync();
+      await tempHandle.close();
+      tempHandle=null;
+      reservationHandle=await fs.open(target,'wx',0o600);
+      reserved=true;
+      await reservationHandle.close();
+      reservationHandle=null;
+      await fs.rename(temp,target);
+      published=true;
+      reserved=false;
+      await this.syncDirectory(dir);
+    }catch(e){
+      if(tempHandle)await tempHandle.close().catch(()=>{});
+      if(reservationHandle)await reservationHandle.close().catch(()=>{});
+      await fs.rm(temp,{force:true}).catch(()=>{});
+      if(reserved&&!published)await fs.rm(target,{force:true}).catch(()=>{});
+      throw e;
+    }
+  }
   async ensureDirectory(p){await fs.mkdir(this.resolve(p),{recursive:true});}
   async createDirectoryExclusive(p){await fs.mkdir(this.resolve(p));}
   async rename(from,to){const dest=this.resolve(to);await fs.rename(this.resolve(from),dest);await this.syncDirectory(path.dirname(dest));}
