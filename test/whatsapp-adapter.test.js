@@ -10,7 +10,7 @@ function employee(id='E1') { return { id, config: { identity:{name:id,role:'Supp
 function mockBaileys(statusCode) {
   const handlers = new Map();
   const sock = { ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);},removeListener(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage:async()=>({}) };
-  return { baileys:{useMultiFileAuthState:async dir=>({state:{dir},saveCreds:()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}}, sock, handlers, emit(n,p){for(const h of handlers.get(n)||[])h(p);}, statusCode };
+  return { baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}}, sock, handlers, emit(n,p){for(const h of handlers.get(n)||[])h(p);}, statusCode };
 }
 function cleanAdapter(a){SESSION_OWNERS.delete(a.sessionDir);}
 test('adapter initialization and explicit start/stop', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-e1-start',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});assert.equal(a.getConnectionState(),'DISCONNECTED');await a.start();assert.equal(a.getConnectionState(),'CONNECTING');await a.stop();assert.equal(a.getConnectionState(),'STOPPED');cleanAdapter(a);});
