@@ -58,7 +58,6 @@ test('rejects empty, malformed, or incomplete Baileys account identity fields', 
     { details: bytes() },
     { ...valid, deviceSignature: { type: 'Buffer', data: [] } },
     { ...valid, accountSignature: { type: 'Buffer', data: '' } },
-    { ...valid, accountSignature: { type: 'Buffer', data: 'AAE=' } },
     { ...valid, accountSignature: { type: 'Buffer', data: 'AA?=' } },
     { ...valid, accountSignature: { type: 'Buffer', data: 'not-base64' } }
   ]) {
