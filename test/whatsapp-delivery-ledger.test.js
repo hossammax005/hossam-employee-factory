@@ -1,0 +1,23 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+const {WhatsAppAdapter}=require('../src/adapters/whatsapp-adapter');
+const {DeliveryLedger,DELIVERY_STATES}=require('../src/delivery-ledger');
+const {SESSION_OWNERS}=require('../src/adapters/whatsapp-session-owner');
+function employee(){return{id:'E1',config:{instructions:{systemPrompt:'Be safe.'}}};}
+function mockBaileys(sendMessage){
+  const handlers=new Map(),sock={ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage};
+  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}},sock};
+}
+async function fixture(sendMessage,complete=async()=> 'Saved reply'){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'hossam-wa-ledger-')),dataDir=path.join(root,'data'),sessionDir=path.join(root,'session');
+  let aiCalls=0,sends=0;
+  const mock=mockBaileys(async(...args)=>{sends++;return sendMessage(...args);});
+  const ledger=new DeliveryLedger(dataDir);
+  const adapter=new WhatsAppAdapter({employee:employee(),sessionDir,baileys:mock.baileys,deliveryLedger:ledger,groqClient:{complete:async input=>{aiCalls++;return complete(input);}},logger:{warn(){},error(){}}});
+  return{root,ledger,adapter,mock,get aiCalls(){return aiCalls;},get sends(){return sends;},cleanup:async()=>{await adapter.stop();SESSION_OWNERS.delete(adapter.sessionDir);await fs.rm(root,{recursive:true,force:true});}};
+}
+const inbound={key:{id:'wamid-test-1',remoteJid:'123@s.whatsapp.net',fromMe:false},message:{conversation:'Hello'}};
+test('adapter persists reply before sending and deduplicates completed messages across redelivery',async()=>{const f=await fixture(async()=>({key:{id:'outbound'}}));try{await f.adapter.start();assert.equal(await f.adapter._handleMessage(inbound),true);assert.equal(f.sends,1);assert.equal(f.aiCalls,1);assert.equal((await f.ledger.get('E1','wamid-test-1')).status,DELIVERY_STATES.COMPLETED);assert.equal(await f.adapter._handleMessage(inbound),true);assert.equal(f.sends,1);assert.equal(f.aiCalls,1);}finally{await f.cleanup();}});
+test('a send error remains SEND_UNCERTAIN and is never automatically resent',async()=>{const f=await fixture(async()=>{throw new Error('socket timed out after request');});try{await f.adapter.start();await assert.rejects(()=>f.adapter._handleMessage(inbound),/socket timed out/);assert.equal((await f.ledger.get('E1','wamid-test-1')).status,DELIVERY_STATES.SEND_UNCERTAIN);assert.equal(await f.adapter._handleMessage(inbound),true);assert.equal(f.sends,1);assert.equal(f.aiCalls,1);}finally{await f.cleanup();}});
+test('ledger-enabled adapter skips messages without a stable WhatsApp ID',async()=>{const f=await fixture(async()=>({}));try{await f.adapter.start();assert.equal(await f.adapter._handleMessage({key:{remoteJid:'123@s.whatsapp.net'},message:{conversation:'Hello'}}),false);assert.equal(f.sends,0);assert.equal(f.aiCalls,0);}finally{await f.cleanup();}});
+test('adapter resumes REPLY_READY from the saved reply without calling AI again',async()=>{const f=await fixture(async()=>({}));try{await f.ledger.begin({employeeId:'E1',messageId:'wamid-test-1',customerId:'123@s.whatsapp.net',inboundText:'Hello'});await f.ledger.saveReply('E1','wamid-test-1','Previously saved');await f.adapter.start();await f.adapter._handleMessage(inbound);assert.equal(f.aiCalls,0);assert.equal(f.sends,1);assert.equal((await f.ledger.get('E1','wamid-test-1')).status,DELIVERY_STATES.COMPLETED);}finally{await f.cleanup();}});
