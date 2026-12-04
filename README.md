@@ -63,7 +63,7 @@ npm run employees -- list
 ```
 
 Creation writes a STOPPED employee record only. It does not connect WhatsApp or request pairing. Each employee gets its own session directory at `runtime-data/whatsapp-sessions/<employee-id>/`, its own instructions/model/concurrency settings, and the shared `GROQ_API_KEY` from the local environment. Never commit `.env` or session data.
-\n
+
 Pairing is an explicit operator action for a fresh session:
 
 ```sh
