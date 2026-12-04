@@ -25,10 +25,21 @@ class SessionNotStartableError extends Error {
   }
 }
 
+function isValidBase64Bytes(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0) return false;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return false;
+  const decoded = Buffer.from(value, 'base64');
+  return decoded.length > 0 && decoded.toString('base64') === value;
+}
+
 function isNonEmptyBytes(value) {
   if (value instanceof Uint8Array) return value.length > 0;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (value.type !== 'Buffer' || !Array.isArray(value.data) || value.data.length === 0) return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.type !== 'Buffer') return false;
+
+  // Baileys 6.7.24 BufferJSON serializes Buffer data as Base64 text.
+  // Also accept the standard JSON Buffer representation used by older/runtime tooling.
+  if (typeof value.data === 'string') return isValidBase64Bytes(value.data);
+  if (!Array.isArray(value.data) || value.data.length === 0) return false;
   return value.data.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255);
 }
 
