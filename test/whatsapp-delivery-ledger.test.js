@@ -6,7 +6,7 @@ const {SESSION_OWNERS}=require('../src/adapters/whatsapp-session-owner');
 function employee(){return{id:'E1',config:{instructions:{systemPrompt:'Be safe.'}}};}
 function mockBaileys(sendMessage){
   const handlers=new Map(),sock={ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage};
-  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}},sock};
+  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}},sock,emit(name,payload){for(const handler of handlers.get(name)||[])handler(payload);}};
 }
 async function fixture(sendMessage,complete=async()=> 'Saved reply'){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hossam-wa-ledger-')),dataDir=path.join(root,'data'),sessionDir=path.join(root,'session');
@@ -21,3 +21,45 @@ test('adapter persists reply before sending and deduplicates completed messages 
 test('a send error remains SEND_UNCERTAIN and is never automatically resent',async()=>{const f=await fixture(async()=>{throw new Error('socket timed out after request');});try{await f.adapter.start();await assert.rejects(()=>f.adapter._handleMessage(inbound),/socket timed out/);assert.equal((await f.ledger.get('E1','wamid-test-1')).status,DELIVERY_STATES.SEND_UNCERTAIN);assert.equal(await f.adapter._handleMessage(inbound),true);assert.equal(f.sends,1);assert.equal(f.aiCalls,1);}finally{await f.cleanup();}});
 test('ledger-enabled adapter skips messages without a stable WhatsApp ID',async()=>{const f=await fixture(async()=>({}));try{await f.adapter.start();assert.equal(await f.adapter._handleMessage({key:{remoteJid:'123@s.whatsapp.net'},message:{conversation:'Hello'}}),false);assert.equal(f.sends,0);assert.equal(f.aiCalls,0);}finally{await f.cleanup();}});
 test('adapter resumes REPLY_READY from the saved reply without calling AI again',async()=>{const f=await fixture(async()=>({}));try{await f.ledger.begin({employeeId:'E1',messageId:'wamid-test-1',customerId:'123@s.whatsapp.net',inboundText:'Hello'});await f.ledger.saveReply('E1','wamid-test-1','Previously saved');await f.adapter.start();await f.adapter._handleMessage(inbound);assert.equal(f.aiCalls,0);assert.equal(f.sends,1);assert.equal((await f.ledger.get('E1','wamid-test-1')).status,DELIVERY_STATES.COMPLETED);}finally{await f.cleanup();}});
+
+test('adapter resumes REPLY_READY records automatically when WhatsApp reconnects',async()=>{
+  const f=await fixture(async()=>({key:{id:'outbound'}}));
+  try{
+    await f.ledger.begin({employeeId:'E1',messageId:'wamid-resume-ready',customerId:'123@s.whatsapp.net',inboundText:'Hello'});
+    await f.ledger.saveReply('E1','wamid-resume-ready','Previously saved reply');
+    await f.adapter.start();
+    f.mock.emit('connection.update',{connection:'open'});
+    await f.adapter.pendingResume;
+    assert.equal(f.aiCalls,0);
+    assert.equal(f.sends,1);
+    assert.equal((await f.ledger.get('E1','wamid-resume-ready')).status,DELIVERY_STATES.COMPLETED);
+  }finally{await f.cleanup();}
+});
+
+test('adapter resumes PROCESSING records when WhatsApp reconnects',async()=>{
+  const f=await fixture(async()=>({key:{id:'outbound'}}));
+  try{
+    await f.ledger.begin({employeeId:'E1',messageId:'wamid-resume-processing',customerId:'123@s.whatsapp.net',inboundText:'Hello'});
+    await f.adapter.start();
+    f.mock.emit('connection.update',{connection:'open'});
+    await f.adapter.pendingResume;
+    assert.equal(f.aiCalls,1);
+    assert.equal(f.sends,1);
+    assert.equal((await f.ledger.get('E1','wamid-resume-processing')).status,DELIVERY_STATES.COMPLETED);
+  }finally{await f.cleanup();}
+});
+
+test('adapter never resumes SEND_UNCERTAIN records after WhatsApp reconnects',async()=>{
+  const f=await fixture(async()=>({key:{id:'outbound'}}));
+  try{
+    await f.ledger.begin({employeeId:'E1',messageId:'wamid-resume-uncertain',customerId:'123@s.whatsapp.net',inboundText:'Hello'});
+    await f.ledger.saveReply('E1','wamid-resume-uncertain','Previously saved reply');
+    await f.ledger.markSendUncertain('E1','wamid-resume-uncertain');
+    await f.adapter.start();
+    f.mock.emit('connection.update',{connection:'open'});
+    await f.adapter.pendingResume;
+    assert.equal(f.aiCalls,0);
+    assert.equal(f.sends,0);
+    assert.equal((await f.ledger.get('E1','wamid-resume-uncertain')).status,DELIVERY_STATES.SEND_UNCERTAIN);
+  }finally{await f.cleanup();}
+});
