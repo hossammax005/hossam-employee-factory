@@ -25,7 +25,8 @@ function setup(registered=false){
   };
   const baileys={
     useMultiFileAuthState:async dir=>({state:{creds:{registered},dir},saveCreds:async()=>{}}),
-    makeWASocket:()=>socket
+    makeWASocket:()=>socket,
+    Browsers:{macOS:browser=>['Mac OS',browser,'14.4.1']}
   };
   return{baileys,socket,transport,get calls(){return calls;}};
 }

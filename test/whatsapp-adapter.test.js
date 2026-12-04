@@ -14,13 +14,15 @@ function mockBaileys(statusCode) {
   let creds = { registered: false };
   let socketCreations = 0;
   let authLoads = 0;
+  const socketOptions = [];
   return {
     baileys:{
       useMultiFileAuthState:async dir=>{authLoads++;return{state:{creds,dir},saveCreds:()=>{}};},
-      makeWASocket:()=>{socketCreations++;return sock;},
+      makeWASocket:options=>{socketCreations++;socketOptions.push(options);return sock;},
+      Browsers:{macOS:browser=>['Mac OS',browser,'14.4.1']},
       DisconnectReason:{loggedOut:401}
     },
-    sock, handlers,
+    sock, handlers, socketOptions,
     emit(n,p){for(const h of handlers.get(n)||[])h(p);},
     setCreds(value){creds=value;},
     get socketCreations(){return socketCreations;},
@@ -29,6 +31,7 @@ function mockBaileys(statusCode) {
   };
 }
 function cleanAdapter(a){SESSION_OWNERS.delete(a.sessionDir);}
+test('fresh WhatsApp sockets advertise the explicit macOS Chrome browser identity', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-macos-browser',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();assert.deepEqual(m.socketOptions[0].browser,['Mac OS','Chrome','14.4.1']);await a.stop();cleanAdapter(a);});
 test('adapter initialization and explicit start/stop', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-e1-start',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});assert.equal(a.getConnectionState(),'DISCONNECTED');await a.start();assert.equal(a.getConnectionState(),'CONNECTING');await a.stop();assert.equal(a.getConnectionState(),'STOPPED');cleanAdapter(a);});
 test('employee-specific and isolated session directories', async()=>{const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir: '/tmp/wa-e1',baileys:{}});const b=new WhatsAppAdapter({employee:employee('E2'),sessionDir: '/tmp/wa-e2',baileys:{}});assert.notEqual(a.sessionDir,b.sessionDir);a.stop();b.stop();cleanAdapter(a);cleanAdapter(b);});
 test('prevents duplicate session ownership',()=>{SESSION_OWNERS.clear();const dir='/tmp/unique-session';const a=new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}});assert.throws(()=>new WhatsAppAdapter({employee:employee('E1'),sessionDir:dir,baileys:{}}),/already owned/);a.stop();SESSION_OWNERS.clear();});

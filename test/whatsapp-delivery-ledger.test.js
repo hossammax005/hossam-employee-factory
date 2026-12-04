@@ -6,7 +6,7 @@ const {SESSION_OWNERS}=require('../src/adapters/whatsapp-session-owner');
 function employee(){return{id:'E1',config:{instructions:{systemPrompt:'Be safe.'}}};}
 function mockBaileys(sendMessage){
   const handlers=new Map(),sock={ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage};
-  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,DisconnectReason:{loggedOut:401}},sock,emit(name,payload){for(const handler of handlers.get(name)||[])handler(payload);}};
+  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,Browsers:{macOS:browser=>['Mac OS',browser,'14.4.1']},DisconnectReason:{loggedOut:401}},sock,emit(name,payload){for(const handler of handlers.get(name)||[])handler(payload);}};
 }
 async function fixture(sendMessage,complete=async()=> 'Saved reply'){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hossam-wa-ledger-')),dataDir=path.join(root,'data'),sessionDir=path.join(root,'session');

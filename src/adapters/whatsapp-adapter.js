@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const { ensureBaileysMacOSPlatform } = require('./baileys-platform-compat');
 const { claimSession, releaseSession } = require('./whatsapp-session-owner');
 const { inspectSessionDir, assertSessionStartable, classifyCreds, assertPairingAllowed } = require('./whatsapp-session-state');
 const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTING:'CONNECTING', CONNECTED:'CONNECTED', RECONNECTING:'RECONNECTING', LOGGED_OUT:'LOGGED_OUT', ERROR:'ERROR', STOPPED:'STOPPED' });
@@ -19,6 +20,18 @@ class WhatsAppAdapter {
   getConnectionState() { return this.connectionState; }
   _setState(state) { this.connectionState = state; }
   _listen(event, handler) { this.socket.ev.on(event, handler); this.handlers.push([event, handler]); }
+  _loadBaileys() {
+    if (this.baileys) return this.baileys;
+    ensureBaileysMacOSPlatform();
+    return require('@whiskeysockets/baileys');
+  }
+  _createSocket(baileys, auth) {
+    const macOSBrowser = baileys?.Browsers?.macOS;
+    if (typeof macOSBrowser !== 'function') throw new Error('Installed Baileys does not expose the required macOS browser identity.');
+    const browser = macOSBrowser('Chrome');
+    if (!Array.isArray(browser) || browser[0] !== 'Mac OS' || browser[1] !== 'Chrome') throw new Error('Baileys returned an unexpected macOS browser identity.');
+    return baileys.makeWASocket({ auth, printQRInTerminal: false, browser });
+  }
   async start() {
     if (this.started) return { state: this.connectionState, alreadyStarted: true };
     if (!this.sessionClaimed) { claimSession(this.employee.id, this.sessionDir); this.sessionClaimed = true; }
@@ -26,13 +39,13 @@ class WhatsAppAdapter {
     try {
       this.sessionInspection = await inspectSessionDir(this.sessionDir);
       assertSessionStartable(this.sessionInspection);
-      const baileys = this.baileys || require('@whiskeysockets/baileys');
+      const baileys = this._loadBaileys();
       const auth = await baileys.useMultiFileAuthState(this.sessionDir);
       this.saveCreds = auth.saveCreds; this.authState = auth.state;
       this.authInspection = classifyCreds(this.authState?.creds);
       assertSessionStartable(this.authInspection);
       if (this.sessionInspection.state !== this.authInspection.state) throw new Error('WhatsApp session changed during startup; refusing to continue.');
-      this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
+      this.socket = this._createSocket(baileys, auth.state);
       this._observePairingHandshake(this.socket);
       this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
@@ -72,7 +85,7 @@ class WhatsAppAdapter {
   }
   async _reconnect() {
     if (!this.started) return;
-    const baileys = this.baileys || require('@whiskeysockets/baileys');
+    const baileys = this._loadBaileys();
     const sessionInspection = await inspectSessionDir(this.sessionDir);
     assertSessionStartable(sessionInspection);
     const auth = await baileys.useMultiFileAuthState(this.sessionDir);
@@ -84,7 +97,7 @@ class WhatsAppAdapter {
     this._detachListeners();
     this.cancelPairingHandshakeWait?.(new Error('WhatsApp socket replaced during reconnect.'));
     try { await this.socket?.end?.(new Error('Reconnecting WhatsApp socket')); } catch {}
-    this.socket = baileys.makeWASocket({ auth: auth.state, printQRInTerminal: false });
+    this.socket = this._createSocket(baileys, auth.state);
     this._observePairingHandshake(this.socket);
     this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
     this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
