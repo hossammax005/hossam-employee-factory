@@ -48,6 +48,18 @@ test('Baileys platform patch refuses unknown dependency versions without changin
   }
 });
 
+
+test('the installed pinned Baileys dependency receives the MACOS platform patch', () => {
+  const result = ensureBaileysMacOSPlatform();
+  assert.equal(result.platform, 'MACOS');
+  assert.equal(result.version, '6.7.24');
+  const entry = require.resolve('@whiskeysockets/baileys');
+  const target = path.join(path.dirname(entry), 'Utils', 'validate-connection.js');
+  const source = fs.readFileSync(target, 'utf8');
+  assert.match(source, /UserAgent\\.Platform\\.MACOS/);
+  assert.doesNotMatch(source, /UserAgent\\.Platform\\.WEB/);
+});
+
 test('Baileys platform patch refuses unexpected source instead of guessing', () => {
   const f = fixture();
   try {
