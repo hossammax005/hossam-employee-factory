@@ -110,7 +110,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
         (dependencies.stdout || console).log(JSON.stringify({ id: ids[0], connectionState: state }));
         return { id: ids[0], connectionState: state };
       }
-      (dependencies.stdout || console).log(JSON.stringify({ result: 'EMPLOYEES_RUNNING', employees: ids, note: 'WhatsApp connection is asynchronous. Press Ctrl+C to stop all listed employees.' }, null, 0));
+      (dependencies.stdout || console).log(JSON.stringify({ result: 'EMPLOYEES_RUNNING', employees: ids, note: 'WhatsApp connection is asynchronous. Press Ctrl+C to stop all listed employees.' }, null, 2));
       await waitForShutdown(processLike);
       return { result: 'STOPPING', employees: ids };
     } finally {
