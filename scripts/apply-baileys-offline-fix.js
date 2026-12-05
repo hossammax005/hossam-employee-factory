@@ -43,7 +43,7 @@ function patchSocket(file) {
     const timerCode = [
       'didStartBuffer = true;',
       '\t\t\tinitialSyncFlushTimer = setTimeout(() => {',
-      '\t\t\t\tif (!didStartBuffer) return;',
+      '\t\t\t\tif (closed || !didStartBuffer) return;',
       '\t\t\t\tdidStartBuffer = false;',
       '\t\t\t\tev.flush();',
       "\t\t\t\tlogger.warn('Initial WhatsApp event buffer timed out; flushed without offline marker');",
