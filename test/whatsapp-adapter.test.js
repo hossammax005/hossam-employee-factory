@@ -23,7 +23,7 @@ function mockBaileys(statusCode) {
       DisconnectReason:{loggedOut:401}
     },
     sock, handlers, socketOptions,
-    emit(n,p){for(const h of handlers.get(n)||[])h(p);},
+    emit(n,p){return Promise.all([...(handlers.get(n)||[])].map(h=>h(p)));},
     setCreds(value){creds=value;},
     get socketCreations(){return socketCreations;},
     get authLoads(){return authLoads;},
@@ -254,7 +254,8 @@ test('messages.upsert event from the socket reaches the adapter message handler'
   m.sock.sendMessage = async () => { sent++; return {}; };
   try {
     await a.start();
-    m.emit('messages.upsert', {
+    m.emit('connection.update', { connection: 'open' });
+    await m.emit('messages.upsert', {
       type: 'notify',
       messages: [{
         key: { fromMe: false, remoteJid: '201100000000@s.whatsapp.net', id: 'event-path-1' },

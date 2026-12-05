@@ -2,7 +2,7 @@
 const { createHash } = require('node:crypto');
 const { JsonFileStore } = require('./storage/json-file-store');
 const { EMPLOYEE_ID_PATTERN } = require('./employees/employee-repository');
-const DELIVERY_STATES = Object.freeze({ PROCESSING:'PROCESSING', REPLY_READY:'REPLY_READY', SEND_UNCERTAIN:'SEND_UNCERTAIN', SENT_PENDING_SAVE:'SENT_PENDING_SAVE', COMPLETED:'COMPLETED' });
+const DELIVERY_STATES = Object.freeze({ PROCESSING:'PROCESSING', REPLY_READY:'REPLY_READY', SEND_UNCERTAIN:'SEND_UNCERTAIN', SENT_PENDING_SAVE:'SENT_PENDING_SAVE', COMPLETED:'COMPLETED', NEEDS_REVIEW:'NEEDS_REVIEW' });
 class DeliveryLedger {
   constructor(dataDir) { if (!dataDir) throw new TypeError('DeliveryLedger requires dataDir.'); this.store = new JsonFileStore(dataDir); this.locks = new Map(); }
   _assertEmployeeId(id) { if (typeof id !== 'string' || !EMPLOYEE_ID_PATTERN.test(id)) throw new TypeError('employeeId may contain only letters, numbers, underscore, and hyphen (1-64 chars).'); }
@@ -57,16 +57,47 @@ class DeliveryLedger {
     for(const entry of entries){if(!entry.isFile()||!/^[a-f0-9]{64}\.json$/.test(entry.name))continue;const r=await this.store.readJson(dir+'/'+entry.name);if(r)records.push(r);}
     return records.sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
   }
+  async holdPending(employeeId) {
+    const records = await this.list(employeeId);
+    let held = 0;
+    for (const record of records) {
+      if (![DELIVERY_STATES.PROCESSING, DELIVERY_STATES.REPLY_READY].includes(record.status)) continue;
+      await this._transition(
+        employeeId,
+        record.messageId,
+        [record.status],
+        DELIVERY_STATES.NEEDS_REVIEW,
+        {
+          previousStatus: record.status,
+          heldAt: new Date().toISOString(),
+          lastError: 'Automatic historical delivery recovery is disabled; operator review is required.'
+        }
+      );
+      held++;
+    }
+    return { held, needsReview: records.filter(record => record.status === DELIVERY_STATES.NEEDS_REVIEW).length + held };
+  }
   async recover() {
-    const employees=await this.store.list('delivery-ledger'), summary={completed:0,uncertain:0,processing:0,replyReady:0};
-    for(const e of employees){if(!e.isDirectory()||!EMPLOYEE_ID_PATTERN.test(e.name))continue;
-      for(const r of await this.list(e.name)){
-        if(r.status===DELIVERY_STATES.SENT_PENDING_SAVE){await this.complete(r.employeeId,r.messageId);summary.completed++;}
-        else if(r.status===DELIVERY_STATES.SEND_UNCERTAIN)summary.uncertain++;
-        else if(r.status===DELIVERY_STATES.PROCESSING)summary.processing++;
-        else if(r.status===DELIVERY_STATES.REPLY_READY)summary.replyReady++;
+    const employees = await this.store.list('delivery-ledger');
+    const summary = { completed: 0, uncertain: 0, processing: 0, replyReady: 0, needsReview: 0 };
+    for (const employee of employees) {
+      if (!employee.isDirectory() || !EMPLOYEE_ID_PATTERN.test(employee.name)) continue;
+      for (const record of await this.list(employee.name)) {
+        if (record.status === DELIVERY_STATES.SENT_PENDING_SAVE) {
+          await this.complete(record.employeeId, record.messageId);
+          summary.completed++;
+        } else if (record.status === DELIVERY_STATES.SEND_UNCERTAIN) {
+          summary.uncertain++;
+        } else if (record.status === DELIVERY_STATES.PROCESSING) {
+          summary.processing++;
+        } else if (record.status === DELIVERY_STATES.REPLY_READY) {
+          summary.replyReady++;
+        } else if (record.status === DELIVERY_STATES.NEEDS_REVIEW) {
+          summary.needsReview++;
+        }
       }
-    } return summary;
+    }
+    return summary;
   }
 }
 module.exports={DeliveryLedger,DELIVERY_STATES};

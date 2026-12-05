@@ -6,6 +6,20 @@ const { EmployeeLifecycle } = require('./src/runtime/employee-lifecycle');
 const { WhatsAppAdapter } = require('./src/adapters/whatsapp-adapter');
 const { GroqClient } = require('./src/adapters/groq-client');
 const { DeliveryLedger } = require('./src/delivery-ledger');
+function parseSenderList(value) {
+  if (value === undefined || value === null) return null;
+  return String(value).split(',').map(value => value.trim()).filter(Boolean);
+}
+
+function applyMessagingEnvironment(employee, env = process.env) {
+  const messaging = { ...(employee.config?.messaging || {}) };
+  const allowedSenders = parseSenderList(env.HOSSAM_ALLOWED_SENDERS);
+  const blockedSenders = parseSenderList(env.HOSSAM_BLOCKED_SENDERS);
+  if (allowedSenders !== null) messaging.allowedSenders = allowedSenders;
+  if (blockedSenders !== null) messaging.blockedSenders = [...new Set([...(messaging.blockedSenders || []), ...blockedSenders])];
+  return { ...employee, config: { ...employee.config, messaging } };
+}
+
 async function createLifecycle({ dataDir = process.env.HOSSAM_DATA_DIR || path.join(process.cwd(), 'runtime-data'), ...options } = {}) {
   const repository = new EmployeeRepository(dataDir);
   const deliveryLedger = new DeliveryLedger(dataDir);
@@ -17,7 +31,8 @@ async function createLifecycle({ dataDir = process.env.HOSSAM_DATA_DIR || path.j
       axios: options.axios,
       logger: options.logger || console
     });
-    return new WhatsAppAdapter({ employee, sessionDir, groqClient, deliveryLedger, baileys: options.baileys, logger: options.logger || console });
+    const runtimeEmployee = applyMessagingEnvironment(employee, options.env || process.env);
+    return new WhatsAppAdapter({ employee: runtimeEmployee, sessionDir, groqClient, deliveryLedger, baileys: options.baileys, logger: options.logger || console });
   }});
   return { lifecycle, repository, deliveryLedger };
 }
@@ -30,7 +45,8 @@ async function main(options = {}) {
   const deliveryRecovery = await deliveryLedger.recover();
   const logger = options.logger || console;
   if (deliveryRecovery.uncertain > 0) logger.warn?.('WhatsApp delivery reconciliation required for ' + deliveryRecovery.uncertain + ' SEND_UNCERTAIN message(s). No automatic resend was attempted.');
-  if (deliveryRecovery.processing > 0 || deliveryRecovery.replyReady > 0) logger.warn?.('WhatsApp delivery ledger has ' + deliveryRecovery.processing + ' PROCESSING and ' + deliveryRecovery.replyReady + ' REPLY_READY message(s) awaiting a later inbound redelivery.');
+  if (deliveryRecovery.processing > 0 || deliveryRecovery.replyReady > 0) logger.warn?.('WhatsApp delivery ledger: ' + deliveryRecovery.processing + ' PROCESSING and ' + deliveryRecovery.replyReady + ' REPLY_READY record(s) remain pending. They will be held for review only when their own employee adapter starts; no historical replies will be sent automatically.');
+  if (deliveryRecovery.needsReview > 0) logger.warn?.('WhatsApp delivery ledger: ' + deliveryRecovery.needsReview + ' record(s) already require operator review.');
   await lifecycle.recoverInterrupted();
   if (String(env.HOSSAM_AUTO_START || '').toLowerCase() === 'true') await lifecycle.start(employee);
   const shutdown = async () => { try { await lifecycle.stop(employee.id); } finally { processLike.exit?.(0); } };
@@ -39,4 +55,4 @@ async function main(options = {}) {
   return { lifecycle, deliveryLedger, deliveryRecovery, employee };
 }
 if (require.main === module) main().catch(error => { console.error('Runtime startup failed:', error.message); process.exitCode = 1; });
-module.exports = { createLifecycle, main };
+module.exports = { createLifecycle, main, parseSenderList, applyMessagingEnvironment };

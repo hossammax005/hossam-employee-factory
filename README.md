@@ -20,15 +20,39 @@ Use Node.js 22.9 or newer. Install runtime dependencies with `npm ci` after crea
 
 The runtime writes one local JSON ledger record per employee and inbound WhatsApp message under `runtime-data/delivery-ledger/<employee-id>/`. WhatsApp message IDs are hashed for filenames; the record retains the inbound text and generated reply locally.
 
-- `PROCESSING`: inbound message recorded; AI reply generation may safely be retried because no send has started. If the process restarts, this state is resumed after WhatsApp reconnects.
-- `REPLY_READY`: generated reply persisted before any outbound send. The saved reply is sent after WhatsApp reconnects; AI is not called again.
+- `PROCESSING`: inbound message recorded; AI reply generation has not yet been durably completed. When that employee's adapter starts or reconnects, this record is moved to `NEEDS_REVIEW`; it is never regenerated automatically.
+- `REPLY_READY`: generated reply persisted before any outbound send. When that employee's adapter starts or reconnects before the send boundary, the record is moved to `NEEDS_REVIEW`; the saved reply is not sent automatically.
 - `SEND_UNCERTAIN`: persisted immediately before calling WhatsApp. If the process crashes or the send call errors here, the message is **not automatically resent** because WhatsApp may already have accepted it.
 - `SENT_PENDING_SAVE`: The Baileys send call resolved successfully; this is not a WhatsApp read/delivery receipt. Startup recovery can finalize this record without sending again.
 - `COMPLETED`: send and ledger completion both recorded.
+- `NEEDS_REVIEW`: historical or interrupted inbound/reply record held for operator review. No AI regeneration or WhatsApp send is triggered by startup, reconnect, or a redelivered copy of the same message.
 
-Records in `SEND_UNCERTAIN` require operator reconciliation through `DeliveryLedger.resolveUncertain(employeeId, messageId, outcome)`: use `confirmed_sent` only after independently verifying that the message reached the recipient, or `confirmed_not_sent` only after verifying non-delivery. The latter returns the record to `REPLY_READY`; the saved reply is resumed automatically after WhatsApp reconnects. Do not guess.
+Historical pending records are quarantined only for the employee whose adapter is being started or reconnected. Global runtime recovery reports pending records but does not rewrite another employee's ledger.
+
+Records in `SEND_UNCERTAIN` require operator reconciliation through `DeliveryLedger.resolveUncertain(employeeId, messageId, outcome)`: use `confirmed_sent` only after independently verifying that the message reached the recipient, or `confirmed_not_sent` only after verifying non-delivery. The latter returns the record to `REPLY_READY`, which remains held for operator review; it is not sent automatically. Do not guess.
 
 A stable WhatsApp message ID is required when the durable ledger is enabled. Messages without one are skipped rather than sent without deduplication. Ledger locks are process-local; running two Node processes against the same data directory is not supported.
+
+## WhatsApp live inbox and operator visibility
+
+- Only live Baileys `notify` events are eligible for automatic replies. Historical `append` sync events are shown in the terminal as `HISTORY — NOT AUTO-REPLIED` and are never sent to the AI.
+- Termux console output shows timestamp, employee ID, sender JID, direction, and the message text for inbound messages, bot replies, and manual phone-sent messages. Filtered and blocked inbound messages are also identified. Set `messaging.logMessages=false` in an employee's config to disable message-body logging.
+- Messages sent manually from the linked phone are logged as `MANUAL OUTBOUND` and are never answered by the employee.
+- The socket keeps `markOnlineOnConnect: false`; the adapter does not call read-receipt APIs. This is intended to preserve linked-phone notifications and manual phone use. Actual notification behavior must still be confirmed in a live device test.
+
+Optional runtime sender filters use full WhatsApp JIDs (comma-separated):
+- `HOSSAM_ALLOWED_SENDERS`: when set, only these direct sender JIDs can trigger automatic replies. If unset, all direct senders are eligible except blocked senders.
+- `HOSSAM_BLOCKED_SENDERS`: additional direct sender JIDs that must never reach the AI or outbound send path.
+
+For the isolated E3 test, temporarily allow only the independent test account and block both employee accounts:
+
+```sh
+export HOSSAM_ALLOWED_SENDERS='201113122320@s.whatsapp.net'
+export HOSSAM_BLOCKED_SENDERS='201281255684@s.whatsapp.net,201152783633@s.whatsapp.net'
+npm run employees -- run E3_KOSHARY
+```
+
+Unset `HOSSAM_ALLOWED_SENDERS` when moving from this single-number test to real customer traffic; retain the employee-account block list. These variables are process-local and are not written into employee records or committed to Git.
 
 ## Tests
 

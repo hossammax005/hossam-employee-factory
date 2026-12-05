@@ -7,13 +7,20 @@ const CONNECTION_STATES = Object.freeze({ DISCONNECTED:'DISCONNECTED', CONNECTIN
 class WhatsAppAdapter {
   constructor({ employee, sessionDir, baileys, groqClient, deliveryLedger = null, logger = console, timers = globalThis, reconnectOptions = {}, pairingReadyTimeoutMs = 15000, pairingHandshakeGraceMs = 500 } = {}) {
     if (!employee?.id) throw new TypeError('WhatsAppAdapter requires an employee with an id.');
-    this.employee = employee; this.allowedSenders = employee.config?.messaging?.allowedSenders === undefined ? null : new Set(employee.config.messaging.allowedSenders); this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
+    this.employee = employee;
+    const messaging = employee.config?.messaging || {};
+    this.allowedSenders = messaging.allowedSenders === undefined ? null : new Set(messaging.allowedSenders);
+    this.blockedSenders = new Set(messaging.blockedSenders || []);
+    this.logMessages = messaging.logMessages !== false;
+    this.loggedMessageKeys = new Set();
+    this.botOutboundMessageIds = new Set();
+    this.sessionDir = path.resolve(sessionDir || path.join(process.cwd(), 'runtime-data', 'whatsapp-sessions', employee.id));
     this.baileys = baileys || null; this.groqClient = groqClient || null; this.deliveryLedger = deliveryLedger; this.logger = logger; this.timers = timers;
     this.maxReconnectAttempts = Math.max(0, Number.isInteger(reconnectOptions.maxReconnectAttempts) ? reconnectOptions.maxReconnectAttempts : 5);
     this.pairingReadyTimeoutMs = Math.max(1000, Number.isInteger(pairingReadyTimeoutMs) ? pairingReadyTimeoutMs : 15000);
     this.pairingHandshakeGraceMs = Math.max(0, Math.min(5000, Number.isInteger(pairingHandshakeGraceMs) ? pairingHandshakeGraceMs : 500));
     this.baseReconnectDelayMs = Math.max(1, Number.isFinite(reconnectOptions.baseReconnectDelayMs) ? reconnectOptions.baseReconnectDelayMs : 1000);
-    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.pairingHandshakePromise = null; this.cancelPairingHandshakeWait = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null;
+    this.connectionState = CONNECTION_STATES.DISCONNECTED; this.socket = null; this.pairingHandshakePromise = null; this.cancelPairingHandshakeWait = null; this.saveCreds = null; this.authState = null; this.sessionInspection = null; this.authInspection = null; this.handlers = []; this.reconnectTimer = null; this.reconnectAttempts = 0; this.seenMessageKeys = new Set(); this.customerQueues = new Map(); this.started = false; this.resumePromise = null; this.pendingResume = null; this.pendingRecovery = Promise.resolve();
     claimSession(employee.id, this.sessionDir);
     this.sessionClaimed = true;
   }
@@ -50,16 +57,29 @@ class WhatsAppAdapter {
         assertSessionStartable(this.authInspection);
       }
       if (this.sessionInspection.state !== this.authInspection.state) throw new Error('WhatsApp session changed during startup; refusing to continue.');
+      if (this.deliveryLedger) {
+        const held = await this.deliveryLedger.holdPending(this.employee.id);
+        if (held.held > 0) this.logger?.warn?.('[' + this.employee.id + '] Held ' + held.held + ' old pending WhatsApp delivery record(s) for manual review. Nothing was resent.');
+      }
       this.socket = this._createSocket(baileys, auth.state);
       this._observePairingHandshake(this.socket);
       this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
       this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
-      this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
+      this._listen('messages.upsert', payload => this._handleUpsert(payload));
       return { state: this.connectionState, alreadyStarted: false };
     } catch (error) { this._setState(CONNECTION_STATES.ERROR); this.started = false; releaseSession(this.employee.id, this.sessionDir); this.sessionClaimed = false; throw error; }
   }
   _onConnectionUpdate(update, baileys) {
-    if (update?.connection === 'open') { this.reconnectAttempts = 0; this._setState(CONNECTION_STATES.CONNECTED); this.pendingResume = this._resumePendingDeliveries().catch(error => this.logger?.error?.('WhatsApp pending delivery recovery failed:', error.message)); return; }
+    if (update?.connection === 'open') {
+      this.reconnectAttempts = 0;
+      this._setState(CONNECTION_STATES.CONNECTED);
+      this.logger?.info?.('[' + this.employee.id + '] WhatsApp CONNECTED. Phone notifications and manual replies remain enabled; automatic read receipts are not used.');
+      this.pendingRecovery = this._prepareConnection().catch(error => {
+        this.logger?.error?.('WhatsApp pending delivery review failed:', error.message);
+      });
+      this.pendingResume = this.pendingRecovery;
+      return;
+    }
     if (update?.connection !== 'close') return;
     const disconnectError = update?.lastDisconnect?.error;
     const statusCode = disconnectError?.output?.statusCode;
@@ -111,7 +131,7 @@ class WhatsAppAdapter {
     this._observePairingHandshake(this.socket);
     this._listen('creds.update', () => { Promise.resolve(this.saveCreds?.()).catch(e => this.logger?.error?.('Failed to persist WhatsApp credentials:', e.message)); });
     this._listen('connection.update', update => this._onConnectionUpdate(update, baileys));
-    this._listen('messages.upsert', payload => { for (const message of payload?.messages || []) this._handleMessage(message).catch(e => this.logger?.error?.('WhatsApp message handler failed:', e.message)); });
+    this._listen('messages.upsert', payload => this._handleUpsert(payload));
     this._setState(CONNECTION_STATES.CONNECTING);
   }
   _observePairingHandshake(socket) {
@@ -219,9 +239,79 @@ class WhatsAppAdapter {
     }
     return socket.requestPairingCode(digits);
   }
+  _extractMessageText(message) {
+    const body = message?.message || {};
+    return body.conversation ||
+      body.extendedTextMessage?.text ||
+      body.imageMessage?.caption ||
+      body.videoMessage?.caption ||
+      body.documentMessage?.caption ||
+      null;
+  }
+
+  _logMessage(direction, customerId, text, messageId) {
+    if (!this.logMessages) return;
+    if (messageId) {
+      const key = direction + ':' + messageId;
+      if (this.loggedMessageKeys.has(key)) return;
+      this.loggedMessageKeys.add(key);
+      if (this.loggedMessageKeys.size > 10000) this.loggedMessageKeys.delete(this.loggedMessageKeys.values().next().value);
+    }
+    const timestamp = new Date().toISOString();
+    const sender = typeof customerId === 'string' ? customerId : 'unknown-sender';
+    const printable = typeof text === 'string' ? text : '[non-text message]';
+    const line = '[' + timestamp + '] [' + this.employee.id + '] [' + direction + '] [' + sender + '] ' + JSON.stringify(printable);
+    const output = this.logger?.info || this.logger?.log;
+    output?.call(this.logger, line);
+  }
+
+  _handleUpsert(payload) {
+    const eventType = payload?.type;
+    const tasks = [];
+    for (const message of payload?.messages || []) {
+      const customerId = message?.key?.remoteJid;
+      const messageId = message?.key?.id;
+      const text = this._extractMessageText(message);
+
+      if (message?.key?.fromMe) {
+        if (messageId && this.botOutboundMessageIds.has(messageId)) {
+          this.botOutboundMessageIds.delete(messageId);
+          continue;
+        }
+        this._logMessage('MANUAL OUTBOUND', customerId, text || '[non-text message]', messageId);
+        continue;
+      }
+
+      if (eventType === 'append') {
+        this._logMessage('HISTORY — NOT AUTO-REPLIED', customerId, text || '[non-text message]', messageId);
+        continue;
+      }
+
+      if (eventType !== 'notify') {
+        this._logMessage('IGNORED EVENT TYPE — NOT AUTO-REPLIED', customerId, text || String(eventType || 'unknown'), messageId);
+        continue;
+      }
+
+      tasks.push(this._handleMessage(message, { requireConnected: true })
+        .catch(error => this.logger?.error?.('WhatsApp message handler failed:', error.message)));
+    }
+    return Promise.all(tasks);
+  }
+
+  async _prepareConnection() {
+    if (!this.deliveryLedger) return { held: 0, needsReview: 0 };
+    const held = await this.deliveryLedger.holdPending(this.employee.id);
+    const records = await this.deliveryLedger.list(this.employee.id);
+    const needsReview = records.filter(record => record.status === 'NEEDS_REVIEW').length;
+    if (held.held > 0 || needsReview > 0) {
+      this.logger?.warn?.('[' + this.employee.id + '] Pending delivery review: ' + needsReview + ' record(s) held. No historical reply will be sent automatically.');
+    }
+    return { held: held.held, needsReview };
+  }
+
   async _processWithLedger({ messageId, customerId, text }) {
     const record = await this.deliveryLedger.begin({ employeeId: this.employee.id, messageId, customerId, inboundText: text });
-    if (record.status === 'COMPLETED' || record.status === 'SEND_UNCERTAIN') return true;
+    if (record.status === 'COMPLETED' || record.status === 'SEND_UNCERTAIN' || record.status === 'NEEDS_REVIEW') return true;
     if (record.status === 'SENT_PENDING_SAVE') { await this.deliveryLedger.complete(this.employee.id, messageId); return true; }
     let reply = record.replyText;
     if (record.status === 'PROCESSING') {
@@ -240,7 +330,9 @@ class WhatsAppAdapter {
       await this.deliveryLedger.resolveUncertain(this.employee.id, messageId, 'confirmed_not_sent');
       return false;
     }
-    await this.socket.sendMessage(customerId, { text: reply });
+    const sentMessage = await this.socket.sendMessage(customerId, { text: reply });
+    if (sentMessage?.key?.id) this.botOutboundMessageIds.add(sentMessage.key.id);
+    this._logMessage('BOT OUTBOUND', customerId, reply, sentMessage?.key?.id || ('reply-to-' + messageId));
     await this.deliveryLedger.markSentPendingSave(this.employee.id, messageId);
     await this.deliveryLedger.complete(this.employee.id, messageId);
     return true;
@@ -251,48 +343,79 @@ class WhatsAppAdapter {
     this.customerQueues.set(customerId, task);
     return task.finally(() => { if (this.customerQueues.get(customerId) === task) this.customerQueues.delete(customerId); });
   }
-  async _resumePendingDeliveries() {
-    if (!this.deliveryLedger || !this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) return { resumed: 0 };
-    if (this.resumePromise) return this.resumePromise;
-    this.resumePromise = (async () => {
-      let resumed = 0;
-      const records = await this.deliveryLedger.list(this.employee.id);
-      for (const record of records) {
-        if (!['PROCESSING', 'REPLY_READY'].includes(record.status)) continue;
-        if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) break;
-        await this._enqueueCustomer(record.customerId, async () => {
-          if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) return false;
-          return this._processWithLedger({ messageId: record.messageId, customerId: record.customerId, text: record.inboundText });
-        });
-        resumed++;
-      }
-      return { resumed };
-    })();
-    try { return await this.resumePromise; } finally { this.resumePromise = null; }
-  }
-  async _handleMessage(message) {
-    if (!message?.message || message?.key?.fromMe) return false;
+  async _handleMessage(message, { requireConnected = false } = {}) {
+    if (!message?.message) return false;
     const customerId = message?.key?.remoteJid;
-    if (typeof customerId !== 'string' || customerId.endsWith('@g.us') || customerId.endsWith('@broadcast') || customerId === 'status@broadcast') return false;
-    if (this.allowedSenders && !this.allowedSenders.has(customerId)) return false;
-    const text = message.message.conversation || message.message.extendedTextMessage?.text;
-    if (typeof text !== 'string' || !text.trim()) return false;
     const id = message?.key?.id;
+    const text = message.message.conversation || message.message.extendedTextMessage?.text;
+
+    if (message?.key?.fromMe) {
+      if (id && this.botOutboundMessageIds.has(id)) {
+        this.botOutboundMessageIds.delete(id);
+        return false;
+      }
+      this._logMessage('MANUAL OUTBOUND', customerId, this._extractMessageText(message) || '[non-text message]', id);
+      return false;
+    }
+
+    if (typeof customerId !== 'string') return false;
+    const alternateSenderId = message?.key?.remoteJidAlt;
+    const senderIds = [...new Set([customerId, alternateSenderId].filter(value => typeof value === 'string' && value))];
+    const logSender = alternateSenderId || customerId;
+    if (customerId.endsWith('@g.us') || customerId.endsWith('@broadcast') || customerId === 'status@broadcast') {
+      this._logMessage('IGNORED GROUP/BROADCAST', logSender, text || '[non-text message]', id);
+      return false;
+    }
+
+    const displayText = typeof text === 'string' && text.trim() ? text : '[non-text message]';
+    if (senderIds.some(senderId => this.blockedSenders.has(senderId))) {
+      this._logMessage('BLOCKED INBOUND — NOT PROCESSED', logSender, displayText, id);
+      return false;
+    }
+    if (this.allowedSenders && !senderIds.some(senderId => this.allowedSenders.has(senderId))) {
+      this._logMessage('FILTERED INBOUND — NOT ALLOWED', logSender, displayText, id);
+      return false;
+    }
+
+    this._logMessage(text ? 'INBOUND' : 'INBOUND NON-TEXT — NOT AUTO-REPLIED', logSender, displayText, id);
+    if (typeof text !== 'string' || !text.trim()) return false;
+
+    if (requireConnected) {
+      if (this.pendingRecovery) await this.pendingRecovery;
+      if (!this.started || this.connectionState !== CONNECTION_STATES.CONNECTED) {
+        this._logMessage('NOT AUTO-REPLIED — WHATSAPP NOT CONNECTED', customerId, text, id);
+        return false;
+      }
+    }
+
     if (this.deliveryLedger && (typeof id !== 'string' || !id.trim())) {
       this.logger?.warn?.('Skipping WhatsApp message without a stable message ID; durable delivery cannot be guaranteed.');
       return false;
     }
+
     if (!this.deliveryLedger && id) {
       const dedupeKey = this.employee.id + ':' + id;
       if (this.seenMessageKeys.has(dedupeKey)) return true;
       this.seenMessageKeys.add(dedupeKey);
       if (this.seenMessageKeys.size > 5000) this.seenMessageKeys.delete(this.seenMessageKeys.values().next().value);
     }
+
     return this._enqueueCustomer(customerId, async () => {
-      if (this.deliveryLedger) return this._processWithLedger({ messageId: id, customerId, text });
+      if (this.deliveryLedger) {
+        const existing = await this.deliveryLedger.get(this.employee.id, id);
+        if (existing) {
+          this.logger?.info?.('[' + this.employee.id + '] Duplicate/previous WhatsApp message ignored; ledger status=' + existing.status + '. No historical reply was regenerated or resent.');
+          return true;
+        }
+        return this._processWithLedger({ messageId: id, customerId, text });
+      }
       if (!this.groqClient || typeof this.groqClient.complete !== 'function') throw new Error('Groq client is not configured.');
       const reply = await this.groqClient.complete({ employeeId: this.employee.id, customerId, text, systemPrompt: this.employee.config?.instructions?.systemPrompt });
-      if (typeof reply === 'string' && reply.trim()) await this.socket.sendMessage(customerId, { text: reply });
+      if (typeof reply === 'string' && reply.trim()) {
+        const sentMessage = await this.socket.sendMessage(customerId, { text: reply });
+        if (sentMessage?.key?.id) this.botOutboundMessageIds.add(sentMessage.key.id);
+        this._logMessage('BOT OUTBOUND', customerId, reply, sentMessage?.key?.id || ('reply-' + id));
+      }
       return true;
     });
   }
