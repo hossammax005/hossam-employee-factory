@@ -31,7 +31,7 @@ function mockBaileys(statusCode) {
   };
 }
 function cleanAdapter(a){SESSION_OWNERS.delete(a.sessionDir);}
-test('fresh WhatsApp sockets advertise the explicit macOS Chrome browser identity', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-macos-browser',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();assert.deepEqual(m.socketOptions[0].browser,['Mac OS','Chrome','14.4.1']);await a.stop();cleanAdapter(a);});
+test('fresh WhatsApp sockets advertise the explicit macOS Chrome browser identity', async()=>{const m=mockBaileys();const a=new WhatsAppAdapter({employee:employee(),sessionDir:os.tmpdir()+'/wa-macos-browser',baileys:m.baileys,groqClient:{complete:async()=> 'ok'}});await a.start();assert.deepEqual(m.socketOptions[0].browser,['Mac OS','Chrome','14.4.1']);assert.equal(m.socketOptions[0].markOnlineOnConnect,false);await a.stop();cleanAdapter(a);});
 test('restores direct Base64 account bytes before initial and reconnect socket creation', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-protobuf-account-bytes-'));
   const fields = ['details', 'accountSignatureKey', 'accountSignature', 'deviceSignature'];
