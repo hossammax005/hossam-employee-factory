@@ -240,3 +240,31 @@ test('connection close logs a safe status code and disconnect reason', async () 
   await a.stop();
   cleanAdapter(a);
 });
+
+
+test('messages.upsert event from the socket reaches the adapter message handler', async () => {
+  const m = mockBaileys();
+  let sent = 0;
+  const a = new WhatsAppAdapter({
+    employee: employee('E3_KOSHARY'),
+    sessionDir: '/tmp/wa-upsert-event-path',
+    baileys: m.baileys,
+    groqClient: { complete: async () => 'event-path-reply' }
+  });
+  m.sock.sendMessage = async () => { sent++; return {}; };
+  try {
+    await a.start();
+    m.emit('messages.upsert', {
+      type: 'notify',
+      messages: [{
+        key: { fromMe: false, remoteJid: '201100000000@s.whatsapp.net', id: 'event-path-1' },
+        message: { conversation: 'hello from socket event' }
+      }]
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(sent, 1);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+  }
+});
