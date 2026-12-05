@@ -15,7 +15,7 @@ jobs:
         with:
           node-version: 22
       - name: Resolve runtime dependencies and generate lockfile
-        run: npm install --package-lock-only --no-audit --no-fund
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
       - name: Install runtime dependencies from lockfile
         run: npm ci --no-audit --no-fund
       - name: Run mock-based test suite
