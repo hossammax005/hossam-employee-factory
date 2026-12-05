@@ -53,24 +53,22 @@ function patchSocket(file) {
     source = replaceExactlyOnce(source, 'didStartBuffer = true;', timerCode, 'initial event buffer timeout');
   }
 
-  const originalOfflineFlush = [
-    'if (didStartBuffer) {',
-    '\t\t\tev.flush();',
-    "\t\t\tlogger.trace('flushed events for initial buffer');",
-    '\t\t}'
-  ].join('\n');
-  const patchedOfflineFlush = [
-    'if (didStartBuffer) {',
-    '\t\t\tev.flush();',
-    '\t\t\tdidStartBuffer = false;',
-    "\t\t\tlogger.trace('flushed events for initial buffer');",
-    '\t\t}',
-    '\t\tif (initialSyncFlushTimer) {',
-    '\t\t\tclearTimeout(initialSyncFlushTimer);',
-    '\t\t\tinitialSyncFlushTimer = undefined;',
-    '\t\t}'
-  ].join('\n');
-  source = replaceExactlyOnce(source, originalOfflineFlush, patchedOfflineFlush, 'offline marker buffer flush');
+  const offlineFlushPattern = /if\s*\(didStartBuffer\)\s*\{\s*ev\.flush\(\);?\s*logger\.trace\(['"]flushed events for initial buffer['"]\);?\s*\}/;
+  if (!source.includes('clearTimeout(initialSyncFlushTimer)')) {
+    const matches = source.match(offlineFlushPattern);
+    if (!matches) throw new Error('Baileys compatibility patch could not locate the offline marker buffer flush block.');
+    source = source.replace(offlineFlushPattern, [
+      'if (didStartBuffer) {',
+      '  ev.flush();',
+      '  didStartBuffer = false;',
+      "  logger.trace('flushed events for initial buffer');",
+      '}',
+      'if (initialSyncFlushTimer) {',
+      '  clearTimeout(initialSyncFlushTimer);',
+      '  initialSyncFlushTimer = undefined;',
+      '}'
+    ].join('\n'));
+  }
   fs.writeFileSync(file, source);
 }
 
