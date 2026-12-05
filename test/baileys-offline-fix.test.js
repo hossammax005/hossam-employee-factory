@@ -25,8 +25,8 @@ test('Baileys 6.7.24 patch corrects string booleans and adds a bounded initial-b
   fs.writeFileSync(socketPath, [
     'let didStartBuffer = false;',
     'process.nextTick(() => {',
-    '  ev.buffer();',
-    '  didStartBuffer = true;',
+    '\t\tev.buffer();',
+    '\t\tdidStartBuffer = true;',
     '});',
     'if (didStartBuffer) {',
     '  ev.flush();',
