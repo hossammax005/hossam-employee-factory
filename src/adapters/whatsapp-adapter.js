@@ -30,7 +30,7 @@ class WhatsAppAdapter {
     if (typeof macOSBrowser !== 'function') throw new Error('Installed Baileys does not expose the required macOS browser identity.');
     const browser = macOSBrowser('Chrome');
     if (!Array.isArray(browser) || browser[0] !== 'Mac OS' || browser[1] !== 'Chrome') throw new Error('Baileys returned an unexpected macOS browser identity.');
-    return baileys.makeWASocket({ auth, printQRInTerminal: false, browser });
+    return baileys.makeWASocket({ auth, printQRInTerminal: false, browser, markOnlineOnConnect: false });
   }
   async start() {
     if (this.started) return { state: this.connectionState, alreadyStarted: true };
