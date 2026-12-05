@@ -267,8 +267,10 @@ class WhatsAppAdapter {
 
   _handleUpsert(payload) {
     const eventType = payload?.type;
+    const messages = payload?.messages || [];
+    this.logger?.info?.('[' + this.employee.id + '] WhatsApp UPSERT received: type=' + String(eventType || 'unknown') + ', count=' + messages.length + '.');
     const tasks = [];
-    for (const message of payload?.messages || []) {
+    for (const message of messages) {
       const customerId = message?.key?.remoteJid;
       const messageId = message?.key?.id;
       const text = this._extractMessageText(message);
@@ -359,9 +361,13 @@ class WhatsAppAdapter {
     }
 
     if (typeof customerId !== 'string') return false;
+    // Baileys 6.7.24 exposes senderPn/senderLid; remoteJidAlt was added in a later 6.x line.
+    // Use every available identity so a phone-number allowlist also matches LID-addressed DMs.
     const alternateSenderId = message?.key?.remoteJidAlt;
-    const senderIds = [...new Set([customerId, alternateSenderId].filter(value => typeof value === 'string' && value))];
-    const logSender = alternateSenderId || customerId;
+    const senderPn = message?.key?.senderPn;
+    const senderLid = message?.key?.senderLid;
+    const senderIds = [...new Set([customerId, alternateSenderId, senderPn, senderLid].filter(value => typeof value === 'string' && value))];
+    const logSender = senderPn || alternateSenderId || customerId;
     if (customerId.endsWith('@g.us') || customerId.endsWith('@broadcast') || customerId === 'status@broadcast') {
       this._logMessage('IGNORED GROUP/BROADCAST', logSender, text || '[non-text message]', id);
       return false;
