@@ -67,3 +67,21 @@ test('Baileys patch refuses an unreviewed dependency version', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('installed Baileys package contains the applied compatibility patch', () => {
+  const packageRoot = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys');
+  const installed = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
+  assert.equal(installed.version, '6.7.24');
+
+  const receive = fs.readFileSync(path.join(packageRoot, 'lib', 'Socket', 'messages-recv.js'), 'utf8');
+  assert.match(receive, /const isOffline = node\.attrs\.offline === '1' \|\| node\.attrs\.offline === 'true';/);
+  assert.doesNotMatch(receive, /const isOffline = !!node\.attrs\.offline;/);
+  assert.doesNotMatch(receive, /node\.attrs\.offline \? 'append' : 'notify'/);
+  assert.doesNotMatch(receive, /offline: !!attrs\.offline/);
+
+  const socket = fs.readFileSync(path.join(packageRoot, 'lib', 'Socket', 'socket.js'), 'utf8');
+  assert.match(socket, /initialSyncFlushTimer = setTimeout/);
+  assert.match(socket, /closed \|\| !didStartBuffer/);
+  assert.match(socket, /clearTimeout\(initialSyncFlushTimer\)/);
+});
