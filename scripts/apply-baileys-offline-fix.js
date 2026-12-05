@@ -22,8 +22,13 @@ function patchMessagesReceive(file) {
   source = replaceExactlyOnce(source, "await upsertMessage(msg, node.attrs.offline ? 'append' : 'notify');",
     "await upsertMessage(msg, node.attrs.offline === '1' || node.attrs.offline === 'true' ? 'append' : 'notify');",
     'message upsert classification');
-  source = replaceExactlyOnce(source, 'offline: !!attrs.offline,',
-    "offline: attrs.offline === '1' || attrs.offline === 'true',", 'call offline classification');
+  const callOfflineBefore = 'offline: !!attrs.offline,';
+  const callOfflineAfter = "offline: attrs.offline === '1' || attrs.offline === 'true',";
+  if (source.includes(callOfflineBefore)) {
+    source = source.split(callOfflineBefore).join(callOfflineAfter);
+  } else if (!source.includes(callOfflineAfter)) {
+    throw new Error('Baileys compatibility patch could not locate call offline classification anchors.');
+  }
   fs.writeFileSync(file, source);
 }
 
