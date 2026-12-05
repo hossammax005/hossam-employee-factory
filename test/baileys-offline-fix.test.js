@@ -18,6 +18,7 @@ test('Baileys 6.7.24 patch corrects string booleans and adds a bounded initial-b
   fs.writeFileSync(receivePath, [
     'const isOffline = !!node.attrs.offline;',
     "await upsertMessage(msg, node.attrs.offline ? 'append' : 'notify');",
+    'offline: !!attrs.offline,',
     'offline: !!attrs.offline,'
   ].join('\n'));
 
