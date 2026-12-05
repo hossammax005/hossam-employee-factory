@@ -89,7 +89,8 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
     if (!ids.length || ids.some(id => !id)) throw new Error(command + ' requires an employee id.');
     if (command === 'pair' && (!phone || !/^\+?\d{8,15}$/.test(phone))) throw new Error('pair requires an international phone number with 8-15 digits.');
     const { lifecycle, repository } = await createLifecycle({ dataDir, baileys: dependencies.baileys, axios: dependencies.axios, logger });
-    await lifecycle.recoverInterrupted();
+    // Recover only the requested employee(s); never rewrite other employees' lifecycle records.
+    await lifecycle.recoverInterrupted(ids);
     const started = [];
     try {
       for (const id of ids) {
@@ -119,7 +120,6 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
 
   throw new Error('Unknown command: ' + command + '\n' + usage());
 }
-
 if (require.main === module) {
   main().catch(error => { console.error('Employee manager failed:', error.message); process.exitCode = 1; });
 }
