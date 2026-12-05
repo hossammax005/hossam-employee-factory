@@ -29,9 +29,9 @@ test('Baileys 6.7.24 patch corrects string booleans and adds a bounded initial-b
     '\t\tdidStartBuffer = true;',
     '});',
     'if (didStartBuffer) {',
-    '  ev.flush();',
-    "  logger.trace('flushed events for initial buffer');",
-    '}'
+    '\t\t\tev.flush();',
+    "\t\t\tlogger.trace('flushed events for initial buffer');",
+    '\t\t}'
   ].join('\n'));
 
   try {
