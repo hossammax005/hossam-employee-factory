@@ -359,22 +359,25 @@ class WhatsAppAdapter {
     }
 
     if (typeof customerId !== 'string') return false;
+    const alternateSenderId = message?.key?.remoteJidAlt;
+    const senderIds = [...new Set([customerId, alternateSenderId].filter(value => typeof value === 'string' && value))];
+    const logSender = alternateSenderId || customerId;
     if (customerId.endsWith('@g.us') || customerId.endsWith('@broadcast') || customerId === 'status@broadcast') {
-      this._logMessage('IGNORED GROUP/BROADCAST', customerId, text || '[non-text message]', id);
+      this._logMessage('IGNORED GROUP/BROADCAST', logSender, text || '[non-text message]', id);
       return false;
     }
 
     const displayText = typeof text === 'string' && text.trim() ? text : '[non-text message]';
-    if (this.blockedSenders.has(customerId)) {
-      this._logMessage('BLOCKED INBOUND — NOT PROCESSED', customerId, displayText, id);
+    if (senderIds.some(senderId => this.blockedSenders.has(senderId))) {
+      this._logMessage('BLOCKED INBOUND — NOT PROCESSED', logSender, displayText, id);
       return false;
     }
-    if (this.allowedSenders && !this.allowedSenders.has(customerId)) {
-      this._logMessage('FILTERED INBOUND — NOT ALLOWED', customerId, displayText, id);
+    if (this.allowedSenders && !senderIds.some(senderId => this.allowedSenders.has(senderId))) {
+      this._logMessage('FILTERED INBOUND — NOT ALLOWED', logSender, displayText, id);
       return false;
     }
 
-    this._logMessage(text ? 'INBOUND' : 'INBOUND NON-TEXT — NOT AUTO-REPLIED', customerId, displayText, id);
+    this._logMessage(text ? 'INBOUND' : 'INBOUND NON-TEXT — NOT AUTO-REPLIED', logSender, displayText, id);
     if (typeof text !== 'string' || !text.trim()) return false;
 
     if (requireConnected) {

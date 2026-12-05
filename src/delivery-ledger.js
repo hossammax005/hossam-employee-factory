@@ -88,19 +88,10 @@ class DeliveryLedger {
           summary.completed++;
         } else if (record.status === DELIVERY_STATES.SEND_UNCERTAIN) {
           summary.uncertain++;
-        } else if ([DELIVERY_STATES.PROCESSING, DELIVERY_STATES.REPLY_READY].includes(record.status)) {
-          await this._transition(
-            record.employeeId,
-            record.messageId,
-            [record.status],
-            DELIVERY_STATES.NEEDS_REVIEW,
-            {
-              previousStatus: record.status,
-              heldAt: new Date().toISOString(),
-              lastError: 'Automatic historical delivery recovery is disabled; operator review is required.'
-            }
-          );
-          summary.needsReview++;
+        } else if (record.status === DELIVERY_STATES.PROCESSING) {
+          summary.processing++;
+        } else if (record.status === DELIVERY_STATES.REPLY_READY) {
+          summary.replyReady++;
         } else if (record.status === DELIVERY_STATES.NEEDS_REVIEW) {
           summary.needsReview++;
         }

@@ -135,3 +135,31 @@ test('blocked employee sender is logged and never reaches AI or sendMessage',asy
     assert.ok(logs.some(line=>line.includes('BLOCKED INBOUND')));
   }finally{await f.cleanup();}
 });
+
+test('sender allowlist matches the alternate phone JID when WhatsApp supplies a LID',async()=>{
+  const f=await fixture(async()=>({key:{id:'outbound'}}));
+  f.adapter.allowedSenders=new Set(['201113122320@s.whatsapp.net']);
+  try{
+    await f.adapter.start();
+    f.mock.emit('connection.update',{connection:'open'});
+    await f.adapter.pendingRecovery;
+    const lidMessage={key:{id:'lid-allowed',remoteJid:'123456789@lid',remoteJidAlt:'201113122320@s.whatsapp.net',fromMe:false},message:{conversation:'hello from allowed test account'}};
+    assert.equal(await f.adapter._handleMessage(lidMessage),true);
+    assert.equal(f.aiCalls,1);
+    assert.equal(f.sends,1);
+  }finally{await f.cleanup();}
+});
+
+test('blocked sender matches the alternate phone JID when WhatsApp supplies a LID',async()=>{
+  const f=await fixture(async()=>({}));
+  f.adapter.blockedSenders=new Set(['201281255684@s.whatsapp.net']);
+  try{
+    await f.adapter.start();
+    f.mock.emit('connection.update',{connection:'open'});
+    await f.adapter.pendingRecovery;
+    const lidMessage={key:{id:'lid-blocked',remoteJid:'987654321@lid',remoteJidAlt:'201281255684@s.whatsapp.net',fromMe:false},message:{conversation:'employee loop attempt'}};
+    assert.equal(await f.adapter._handleMessage(lidMessage),false);
+    assert.equal(f.aiCalls,0);
+    assert.equal(f.sends,0);
+  }finally{await f.cleanup();}
+});

@@ -20,12 +20,14 @@ Use Node.js 22.9 or newer. Install runtime dependencies with `npm ci` after crea
 
 The runtime writes one local JSON ledger record per employee and inbound WhatsApp message under `runtime-data/delivery-ledger/<employee-id>/`. WhatsApp message IDs are hashed for filenames; the record retains the inbound text and generated reply locally.
 
-- `PROCESSING`: inbound message recorded; AI reply generation has not yet been durably completed. If the process restarts or the connection is re-established, this record is moved to `NEEDS_REVIEW`; it is never regenerated automatically.
-- `REPLY_READY`: generated reply persisted before any outbound send. If the process restarts or reconnects before the send boundary, the record is moved to `NEEDS_REVIEW`; the saved reply is not sent automatically.
+- `PROCESSING`: inbound message recorded; AI reply generation has not yet been durably completed. When that employee's adapter starts or reconnects, this record is moved to `NEEDS_REVIEW`; it is never regenerated automatically.
+- `REPLY_READY`: generated reply persisted before any outbound send. When that employee's adapter starts or reconnects before the send boundary, the record is moved to `NEEDS_REVIEW`; the saved reply is not sent automatically.
 - `SEND_UNCERTAIN`: persisted immediately before calling WhatsApp. If the process crashes or the send call errors here, the message is **not automatically resent** because WhatsApp may already have accepted it.
 - `SENT_PENDING_SAVE`: The Baileys send call resolved successfully; this is not a WhatsApp read/delivery receipt. Startup recovery can finalize this record without sending again.
 - `COMPLETED`: send and ledger completion both recorded.
 - `NEEDS_REVIEW`: historical or interrupted inbound/reply record held for operator review. No AI regeneration or WhatsApp send is triggered by startup, reconnect, or a redelivered copy of the same message.
+
+Historical pending records are quarantined only for the employee whose adapter is being started or reconnected. Global runtime recovery reports pending records but does not rewrite another employee's ledger.
 
 Records in `SEND_UNCERTAIN` require operator reconciliation through `DeliveryLedger.resolveUncertain(employeeId, messageId, outcome)`: use `confirmed_sent` only after independently verifying that the message reached the recipient, or `confirmed_not_sent` only after verifying non-delivery. The latter returns the record to `REPLY_READY`, which remains held for operator review; it is not sent automatically. Do not guess.
 

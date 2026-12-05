@@ -45,7 +45,8 @@ async function main(options = {}) {
   const deliveryRecovery = await deliveryLedger.recover();
   const logger = options.logger || console;
   if (deliveryRecovery.uncertain > 0) logger.warn?.('WhatsApp delivery reconciliation required for ' + deliveryRecovery.uncertain + ' SEND_UNCERTAIN message(s). No automatic resend was attempted.');
-  if (deliveryRecovery.needsReview > 0) logger.warn?.('WhatsApp delivery ledger: ' + deliveryRecovery.needsReview + ' historical PROCESSING/REPLY_READY message(s) were held for operator review. No automatic historical replies will be sent.');
+  if (deliveryRecovery.processing > 0 || deliveryRecovery.replyReady > 0) logger.warn?.('WhatsApp delivery ledger: ' + deliveryRecovery.processing + ' PROCESSING and ' + deliveryRecovery.replyReady + ' REPLY_READY record(s) remain pending. They will be held for review only when their own employee adapter starts; no historical replies will be sent automatically.');
+  if (deliveryRecovery.needsReview > 0) logger.warn?.('WhatsApp delivery ledger: ' + deliveryRecovery.needsReview + ' record(s) already require operator review.');
   await lifecycle.recoverInterrupted();
   if (String(env.HOSSAM_AUTO_START || '').toLowerCase() === 'true') await lifecycle.start(employee);
   const shutdown = async () => { try { await lifecycle.stop(employee.id); } finally { processLike.exit?.(0); } };

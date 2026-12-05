@@ -39,7 +39,7 @@ test('runtime reports SEND_UNCERTAIN for operator reconciliation and does not au
   }finally{await fs.rm(dataDir,{recursive:true,force:true});}
 });
 
-test('runtime quarantines PROCESSING and REPLY_READY without starting WhatsApp',async()=>{
+test('runtime reports pending records without mutating employee ledgers or starting WhatsApp',async()=>{
   const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'hx-runtime-ledger-'));
   try{
     const ledger=new DeliveryLedger(dataDir);
@@ -47,9 +47,9 @@ test('runtime quarantines PROCESSING and REPLY_READY without starting WhatsApp',
     await ledger.begin({employeeId:'E1',messageId:'wamid-runtime-ready',customerId:'123@s.whatsapp.net',inboundText:'Old inbound'});
     await ledger.saveReply('E1','wamid-runtime-ready','Old reply');
     const result=await main({dataDir,env:{},processLike:mockProcess(),logger:{warn(){}}});
-    assert.deepEqual(result.deliveryRecovery,{completed:0,uncertain:0,processing:0,replyReady:0,needsReview:2});
-    assert.equal((await ledger.get('E1','wamid-runtime-processing')).status,DELIVERY_STATES.NEEDS_REVIEW);
-    assert.equal((await ledger.get('E1','wamid-runtime-ready')).status,DELIVERY_STATES.NEEDS_REVIEW);
+    assert.deepEqual(result.deliveryRecovery,{completed:0,uncertain:0,processing:1,replyReady:1,needsReview:0});
+    assert.equal((await ledger.get('E1','wamid-runtime-processing')).status,DELIVERY_STATES.PROCESSING);
+    assert.equal((await ledger.get('E1','wamid-runtime-ready')).status,DELIVERY_STATES.REPLY_READY);
     assert.equal(result.lifecycle.getStatus('E1'),'STOPPED');
   }finally{await fs.rm(dataDir,{recursive:true,force:true});}
 });

@@ -9,14 +9,20 @@ test('recovery completes SENT_PENDING_SAVE but never retries SEND_UNCERTAIN',asy
 test('uncertain delivery requires explicit reconciliation',async()=>{const f=await fixture();try{await f.ledger.begin({employeeId:'E1',messageId:'wamid-reconcile',customerId:'c',inboundText:'Hi'});await f.ledger.saveReply('E1','wamid-reconcile','Reply');await f.ledger.markSendUncertain('E1','wamid-reconcile');await assert.rejects(()=>f.ledger.complete('E1','wamid-reconcile'),/Invalid delivery transition/);assert.equal((await f.ledger.resolveUncertain('E1','wamid-reconcile','confirmed_not_sent')).status,DELIVERY_STATES.REPLY_READY);await f.ledger.markSendUncertain('E1','wamid-reconcile');assert.equal((await f.ledger.resolveUncertain('E1','wamid-reconcile','confirmed_sent')).status,DELIVERY_STATES.COMPLETED);}finally{await f.cleanup();}});
 test('requires safe employee IDs and stable message IDs',async()=>{const f=await fixture();try{await assert.rejects(()=>f.ledger.begin({employeeId:'../outside',messageId:'m',customerId:'c',inboundText:'x'}),/employeeId/);await assert.rejects(()=>f.ledger.begin({employeeId:'E1',messageId:'',customerId:'c',inboundText:'x'}),/stable WhatsApp message ID/);}finally{await f.cleanup();}});
 
-test('recovery quarantines PROCESSING and REPLY_READY records instead of replaying them',async()=>{
+test('recover reports pending records without mutating another employee; holdPending is scoped',async()=>{
   const f=await fixture();
   try{
+    await f.ledger.begin({employeeId:'E1',messageId:'e1-processing',customerId:'123@s.whatsapp.net',inboundText:'E1 pending'});
     await f.ledger.begin({employeeId:'E3_KOSHARY',messageId:'old-processing',customerId:'123@s.whatsapp.net',inboundText:'Old inbound'});
     await f.ledger.begin({employeeId:'E3_KOSHARY',messageId:'old-ready',customerId:'123@s.whatsapp.net',inboundText:'Old inbound'});
     await f.ledger.saveReply('E3_KOSHARY','old-ready','Old saved reply');
     const summary=await f.ledger.recover();
-    assert.equal(summary.needsReview,2);
+    assert.equal(summary.processing,2);
+    assert.equal(summary.replyReady,1);
+    assert.equal((await f.ledger.get('E1','e1-processing')).status,DELIVERY_STATES.PROCESSING);
+    const result=await f.ledger.holdPending('E3_KOSHARY');
+    assert.equal(result.held,2);
+    assert.equal((await f.ledger.get('E1','e1-processing')).status,DELIVERY_STATES.PROCESSING);
     assert.equal((await f.ledger.get('E3_KOSHARY','old-processing')).status,DELIVERY_STATES.NEEDS_REVIEW);
     const held=await f.ledger.get('E3_KOSHARY','old-ready');
     assert.equal(held.status,DELIVERY_STATES.NEEDS_REVIEW);
