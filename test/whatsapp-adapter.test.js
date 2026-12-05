@@ -254,6 +254,7 @@ test('messages.upsert event from the socket reaches the adapter message handler'
   m.sock.sendMessage = async () => { sent++; return {}; };
   try {
     await a.start();
+    m.emit('connection.update', { connection: 'open' });
     m.emit('messages.upsert', {
       type: 'notify',
       messages: [{

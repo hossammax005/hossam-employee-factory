@@ -18,7 +18,7 @@ test('runtime recovers SENT_PENDING_SAVE without starting WhatsApp or resending'
     await ledger.markSendUncertain('E1','wamid-runtime-sent');
     await ledger.markSentPendingSave('E1','wamid-runtime-sent');
     const result=await main({dataDir,env:{},processLike:mockProcess()});
-    assert.deepEqual(result.deliveryRecovery,{completed:1,uncertain:0,processing:0,replyReady:0});
+    assert.deepEqual(result.deliveryRecovery,{completed:1,uncertain:0,processing:0,replyReady:0,needsReview:0});
     assert.equal((await result.deliveryLedger.get('E1','wamid-runtime-sent')).status,DELIVERY_STATES.COMPLETED);
     assert.equal(result.lifecycle.getStatus('E1'),'STOPPED');
     assert.equal(result.lifecycle.getConnectionState('E1'),'UNKNOWN');
@@ -33,8 +33,23 @@ test('runtime reports SEND_UNCERTAIN for operator reconciliation and does not au
     await ledger.saveReply('E1','wamid-runtime-uncertain','Saved reply');
     await ledger.markSendUncertain('E1','wamid-runtime-uncertain');
     const result=await main({dataDir,env:{},processLike:mockProcess(),logger:{warn(){}}});
-    assert.deepEqual(result.deliveryRecovery,{completed:0,uncertain:1,processing:0,replyReady:0});
+    assert.deepEqual(result.deliveryRecovery,{completed:0,uncertain:1,processing:0,replyReady:0,needsReview:0});
     assert.equal((await result.deliveryLedger.get('E1','wamid-runtime-uncertain')).status,DELIVERY_STATES.SEND_UNCERTAIN);
+    assert.equal(result.lifecycle.getStatus('E1'),'STOPPED');
+  }finally{await fs.rm(dataDir,{recursive:true,force:true});}
+});
+
+test('runtime quarantines PROCESSING and REPLY_READY without starting WhatsApp',async()=>{
+  const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'hx-runtime-ledger-'));
+  try{
+    const ledger=new DeliveryLedger(dataDir);
+    await ledger.begin({employeeId:'E1',messageId:'wamid-runtime-processing',customerId:'123@s.whatsapp.net',inboundText:'Old inbound'});
+    await ledger.begin({employeeId:'E1',messageId:'wamid-runtime-ready',customerId:'123@s.whatsapp.net',inboundText:'Old inbound'});
+    await ledger.saveReply('E1','wamid-runtime-ready','Old reply');
+    const result=await main({dataDir,env:{},processLike:mockProcess(),logger:{warn(){}}});
+    assert.deepEqual(result.deliveryRecovery,{completed:0,uncertain:0,processing:0,replyReady:0,needsReview:2});
+    assert.equal((await ledger.get('E1','wamid-runtime-processing')).status,DELIVERY_STATES.NEEDS_REVIEW);
+    assert.equal((await ledger.get('E1','wamid-runtime-ready')).status,DELIVERY_STATES.NEEDS_REVIEW);
     assert.equal(result.lifecycle.getStatus('E1'),'STOPPED');
   }finally{await fs.rm(dataDir,{recursive:true,force:true});}
 });
