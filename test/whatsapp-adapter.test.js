@@ -242,6 +242,43 @@ test('connection close logs a safe status code and disconnect reason', async () 
 });
 
 
+test('LID-addressed live messages pass a phone-number allowlist through senderPn on Baileys 6.7.24', async () => {
+  const m = mockBaileys();
+  let sent = 0;
+  let aiCalls = 0;
+  const e = employee('E3_KOSHARY');
+  e.config.messaging = { allowedSenders: ['201113122320@s.whatsapp.net'] };
+  const a = new WhatsAppAdapter({
+    employee: e,
+    sessionDir: '/tmp/wa-lid-sender-pn',
+    baileys: m.baileys,
+    groqClient: { complete: async () => { aiCalls++; return 'koshary-reply'; } }
+  });
+  m.sock.sendMessage = async () => { sent++; return {}; };
+  try {
+    await a.start();
+    m.emit('connection.update', { connection: 'open' });
+    await m.emit('messages.upsert', {
+      type: 'notify',
+      messages: [{
+        key: {
+          fromMe: false,
+          remoteJid: '276218020671595@lid',
+          senderPn: '201113122320@s.whatsapp.net',
+          id: 'lid-sender-pn-1'
+        },
+        message: { conversation: 'test from Noor' }
+      }]
+    });
+    assert.equal(aiCalls, 1);
+    assert.equal(sent, 1);
+  } finally {
+    await a.stop();
+    cleanAdapter(a);
+  }
+});
+
+
 test('messages.upsert event from the socket reaches the adapter message handler', async () => {
   const m = mockBaileys();
   let sent = 0;
