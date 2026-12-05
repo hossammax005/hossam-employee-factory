@@ -9,7 +9,8 @@
     "employees": "node scripts/manage-employees.js",
     "test": "node --test test/*.test.js",
     "test:e1": "node --test test/e1.test.js",
-    "test:whatsapp": "node --test test/whatsapp-adapter.test.js test/pairing-code.test.js"
+    "test:whatsapp": "node --test test/whatsapp-adapter.test.js test/pairing-code.test.js",
+    "postinstall": "node scripts/apply-baileys-offline-fix.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "6.7.24",
