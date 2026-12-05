@@ -267,6 +267,7 @@ class WhatsAppAdapter {
 
   _handleUpsert(payload) {
     const eventType = payload?.type;
+    const tasks = [];
     for (const message of payload?.messages || []) {
       const customerId = message?.key?.remoteJid;
       const messageId = message?.key?.id;
@@ -291,9 +292,10 @@ class WhatsAppAdapter {
         continue;
       }
 
-      this._handleMessage(message, { requireConnected: true })
-        .catch(error => this.logger?.error?.('WhatsApp message handler failed:', error.message));
+      tasks.push(this._handleMessage(message, { requireConnected: true })
+        .catch(error => this.logger?.error?.('WhatsApp message handler failed:', error.message)));
     }
+    return Promise.all(tasks);
   }
 
   async _prepareConnection() {

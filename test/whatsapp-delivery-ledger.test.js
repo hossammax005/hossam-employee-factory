@@ -6,7 +6,7 @@ const {SESSION_OWNERS}=require('../src/adapters/whatsapp-session-owner');
 function employee(){return{id:'E1',config:{instructions:{systemPrompt:'Be safe.'}}};}
 function mockBaileys(sendMessage){
   const handlers=new Map(),sock={ev:{on(n,h){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(h);},off(n,h){handlers.get(n)?.delete(h);}},end:async()=>{},sendMessage};
-  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,Browsers:{macOS:browser=>['Mac OS',browser,'14.4.1']},DisconnectReason:{loggedOut:401}},sock,emit(name,payload){for(const handler of handlers.get(name)||[])handler(payload);}};
+  return{baileys:{useMultiFileAuthState:async dir=>({state:{creds:{registered:false},dir},saveCreds:async()=>{}}),makeWASocket:()=>sock,Browsers:{macOS:browser=>['Mac OS',browser,'14.4.1']},DisconnectReason:{loggedOut:401}},sock,emit(name,payload){return Promise.all([...(handlers.get(name)||[])].map(handler=>handler(payload)));}};
 }
 async function fixture(sendMessage,complete=async()=> 'Saved reply'){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hossam-wa-ledger-')),dataDir=path.join(root,'data'),sessionDir=path.join(root,'session');
@@ -90,7 +90,7 @@ test('Baileys append history is visible but never triggers AI or a WhatsApp repl
     await f.adapter.start();
     f.mock.emit('connection.update',{connection:'open'});
     await f.adapter.pendingRecovery;
-    f.mock.emit('messages.upsert',{type:'append',messages:[inbound]});
+    await f.mock.emit('messages.upsert',{type:'append',messages:[inbound]});
     assert.equal(f.aiCalls,0);
     assert.equal(f.sends,0);
     assert.ok(logs.some(line=>line.includes('HISTORY')&&line.includes('Hello')));
@@ -105,14 +105,14 @@ test('notify inbound and bot outbound text are printed to Termux while manual ou
     await f.adapter.start();
     f.mock.emit('connection.update',{connection:'open'});
     await f.adapter.pendingRecovery;
-    f.mock.emit('messages.upsert',{type:'notify',messages:[inbound]});
+    await f.mock.emit('messages.upsert',{type:'notify',messages:[inbound]});
     await new Promise(resolve=>setTimeout(resolve,0));
     assert.equal(f.aiCalls,1);
     assert.equal(f.sends,1);
     assert.ok(logs.some(line=>line.includes('[INBOUND]')&&line.includes('Hello')));
     assert.ok(logs.some(line=>line.includes('[BOT OUTBOUND]')&&line.includes('Saved reply')));
     const before=f.aiCalls;
-    f.mock.emit('messages.upsert',{type:'notify',messages:[{key:{id:'manual-out-1',remoteJid:'123@s.whatsapp.net',fromMe:true},message:{conversation:'Manual answer from phone'}}]});
+    await f.mock.emit('messages.upsert',{type:'notify',messages:[{key:{id:'manual-out-1',remoteJid:'123@s.whatsapp.net',fromMe:true},message:{conversation:'Manual answer from phone'}}]});
     assert.equal(f.aiCalls,before);
     assert.ok(logs.some(line=>line.includes('[MANUAL OUTBOUND]')&&line.includes('Manual answer from phone')));
   }finally{await f.cleanup();}
@@ -128,7 +128,7 @@ test('blocked employee sender is logged and never reaches AI or sendMessage',asy
     f.mock.emit('connection.update',{connection:'open'});
     await f.adapter.pendingRecovery;
     const blocked={key:{id:'employee-message',remoteJid:'201281255684@s.whatsapp.net',fromMe:false},message:{conversation:'employee loop attempt'}};
-    f.mock.emit('messages.upsert',{type:'notify',messages:[blocked]});
+    await f.mock.emit('messages.upsert',{type:'notify',messages:[blocked]});
     await new Promise(resolve=>setTimeout(resolve,0));
     assert.equal(f.aiCalls,0);
     assert.equal(f.sends,0);
