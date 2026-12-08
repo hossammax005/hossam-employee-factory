@@ -2,7 +2,7 @@
 const path = require('node:path');
 const { EmployeeService } = require('../src/employees/employee-service');
 const { EmployeeRepository } = require('../src/employees/employee-repository');
-const { createLifecycle } = require('../index');
+const { createLifecycle: createLifecycleDefault } = require('../index');
 
 function parseOptions(args) {
   const result = { positional: [] };
@@ -43,7 +43,7 @@ function usage() {
     '  npm run employees -- pair <id> <phone-to-pair>',
     '  npm run employees -- run <id> [id...]',
     '',
-    'Create never starts WhatsApp. Pairing is explicit. Run keeps one Node process managing all listed employees; stop it with Ctrl+C.'
+    'Create never starts WhatsApp. Pair connects the account and then keeps the employee running; stop it with Ctrl+C. Run starts already-paired employees.'
   ].join('\n');
 }
 
@@ -58,6 +58,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   const dataDir = dependencies.dataDir || process.env.HOSSAM_DATA_DIR || path.join(process.cwd(), 'runtime-data');
   const processLike = dependencies.processLike || process;
   const logger = dependencies.logger || console;
+  const createLifecycle = dependencies.createLifecycle || createLifecycleDefault;
   const [command, ...rest] = argv;
   if (!command || command === 'help' || command === '--help') {
     (dependencies.stdout || console).log(usage());
@@ -102,13 +103,23 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
       if (command === 'pair') {
         const adapter = lifecycle.instances.get(ids[0])?.adapter;
         const code = await adapter.requestPairingCode(phone);
-        (dependencies.stdout || console).log(JSON.stringify({ result: 'PAIRING_CODE_READY', id: ids[0], code, note: 'Enter this code in WhatsApp Linked Devices. Keep this process running until connection completes.' }, null, 2));
+        (dependencies.stdout || console).log(JSON.stringify({ result: 'PAIRING_CODE_READY', id: ids[0], code, note: 'Enter this code in WhatsApp Linked Devices. After connection, this process stays running and handles messages. Stop it with Ctrl+C.' }, null, 2));
         while (!['CONNECTED', 'LOGGED_OUT', 'ERROR'].includes(lifecycle.getConnectionState(ids[0]))) {
           await new Promise(resolve => setTimeout(resolve, 500));
         }
         const state = lifecycle.getConnectionState(ids[0]);
         (dependencies.stdout || console).log(JSON.stringify({ id: ids[0], connectionState: state }));
-        return { id: ids[0], connectionState: state };
+        if (state !== 'CONNECTED') return { id: ids[0], connectionState: state };
+
+        // Do not tear down the socket immediately after the first successful pairing.
+        // Keep the newly paired employee online so it can receive and answer messages.
+        (dependencies.stdout || console).log(JSON.stringify({
+          result: 'EMPLOYEE_PAIRED_AND_RUNNING',
+          employees: ids,
+          note: 'WhatsApp is connected. The employee is now active; press Ctrl+C only when you want to stop it.'
+        }, null, 2));
+        await waitForShutdown(processLike);
+        return { result: 'STOPPING', employees: ids };
       }
       (dependencies.stdout || console).log(JSON.stringify({ result: 'EMPLOYEES_RUNNING', employees: ids, note: 'WhatsApp connection is asynchronous. Press Ctrl+C to stop all listed employees.' }, null, 2));
       await waitForShutdown(processLike);
